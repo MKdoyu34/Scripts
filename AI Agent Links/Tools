@@ -1,0 +1,2287 @@
+local TOOLS = {}
+
+local function registerTool(name, description, parameters, run)
+	table.insert(TOOLS, { name = name, description = description, parameters = parameters, run = run })
+end
+
+registerTool(
+		"get_game_info",
+		"Snapshot of the current game, server, local player, character, camera, GUIs, tools and executor capabilities.",
+		nil,
+		function()
+			return S.buildGameContext(true)
+		end
+	)
+registerTool(
+		"list_players",
+		"List every player in the server with display name, username, UserId, team, health and distance from you.",
+		nil,
+		function()
+			local myRoot = S.getRoot()
+			local lines = {}
+			for _, plr in ipairs(S.Players:GetPlayers()) do
+				local bits = { ("%s (@%s) UserId=%s"):format(plr.DisplayName, plr.Name, tostring(plr.UserId)) }
+				if plr == S.LocalPlayer then
+					table.insert(bits, "[YOU]")
+				end
+				if plr.Team then
+					table.insert(bits, "Team=" .. plr.Team.Name)
+				end
+				pcall(function()
+					local character = plr.Character
+					local hum = character and character:FindFirstChildOfClass("Humanoid")
+					local root = character and (character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart)
+					if hum then
+						table.insert(bits, "Health=" .. S.fmtNum(hum.Health) .. "/" .. S.fmtNum(hum.MaxHealth))
+					end
+					if root and myRoot and plr ~= S.LocalPlayer then
+						table.insert(bits, "Distance=" .. S.fmtNum(S.round((root.Position - myRoot.Position).Magnitude, 1)))
+					end
+					if not character then
+						table.insert(bits, "(no character)")
+					end
+				end)
+				table.insert(lines, table.concat(bits, "  "))
+			end
+			return ("Players (%d):\n%s"):format(#lines, table.concat(lines, "\n"))
+		end
+	)
+registerTool(
+		"list_children",
+		"Read part of the game tree: an instance and its descendants down to `depth`, each with class, key properties and exact path.",
+		{
+			type = "object",
+			properties = {
+				path = S.strParam(
+					"Root path, e.g. 'Workspace', 'PlayerGui', 'ReplicatedStorage'. Empty = game (all services)."
+				),
+				depth = { type = "integer", description = "How many levels to expand (1-4, default 1)." },
+			},
+		},
+		function(args)
+			local root = game
+			if S.trim(args.path or "") ~= "" then
+				local inst, err = S.findTarget(args)
+				if err then
+					return err
+				end
+				root = inst
+			end
+			local depth = math.clamp(math.floor(tonumber(args.depth) or 1), 1, 4)
+			return S.buildTree(root, depth, 150)
+		end
+	)
+registerTool("find_instance", "Read one instance: key properties, attributes and the list of its children.", {
+		type = "object",
+		properties = { path = S.strParam("Path like 'Workspace/Map/Door' or 'PlayerGui/HUD/Coins'") },
+		required = { "path" },
+	}, function(args)
+		local inst, err = S.findTarget(args)
+		if err then
+			return err
+		end
+		local out = { S.describeInstance(inst) }
+		local okAttr, attrs = pcall(function()
+			return inst:GetAttributes()
+		end)
+		if okAttr and type(attrs) == "table" and next(attrs) ~= nil then
+			local list = {}
+			for name, value in pairs(attrs) do
+				table.insert(list, name .. "=" .. S.fmtValue(value))
+			end
+			table.sort(list)
+			table.insert(out, "Attributes: " .. table.concat(list, ", "))
+		end
+		local okKids, kids = pcall(function()
+			return inst:GetChildren()
+		end)
+		if okKids and #kids > 0 then
+			local names = {}
+			for i, child in ipairs(kids) do
+				if i > 60 then
+					table.insert(names, ("... +%d more"):format(#kids - 60))
+					break
+				end
+				if not S.isOwnGui(child) then
+					table.insert(names, child.ClassName .. ":" .. child.Name)
+				end
+			end
+			table.insert(out, ("Children (%d): %s"):format(#kids, table.concat(names, ", ")))
+		end
+		return table.concat(out, "\n")
+	end)
+registerTool(
+		"search_instances",
+		"Search descendants by name (case-insensitive substring) and/or class (IsA). Returns matching paths with key properties.",
+		{
+			type = "object",
+			properties = {
+				query = S.strParam("Part of the name to look for, e.g. 'coin'. Optional when class_name is given."),
+				class_name = S.strParam("Class filter using IsA, e.g. 'BasePart', 'RemoteEvent', 'TextLabel'. Optional."),
+				root_path = S.strParam("Where to search (default: whole game). e.g. 'Workspace', 'PlayerGui'."),
+				max_results = { type = "integer", description = "Max matches to return (default 25, max 100)." },
+			},
+		},
+		function(args)
+			local query = S.trim(args.query or ""):lower()
+			local className = S.trim(args.class_name or "")
+			if query == "" and className == "" then
+				return "ERROR: give 'query' and/or 'class_name'."
+			end
+			local root = game
+			if S.trim(args.root_path or "") ~= "" then
+				local inst, err = S.findTarget(args, "root_path")
+				if err then
+					return err
+				end
+				root = inst
+			end
+			local maxResults = math.clamp(math.floor(tonumber(args.max_results) or S.MAX_SEARCH_RESULTS), 1, 100)
+			local okList, descendants = pcall(function()
+				return root:GetDescendants()
+			end)
+			if not okList then
+				return "ERROR: can't scan '" .. S.pathOf(root) .. "': " .. S.shortErr(descendants)
+			end
+			local found, scanned = {}, 0
+			for i, inst in ipairs(descendants) do
+				if i % 5000 == 0 then
+					task.wait()
+				end
+				scanned = i
+				local okMatch, isMatch = pcall(function()
+					if className ~= "" and not inst:IsA(className) then
+						return false
+					end
+					if query ~= "" and not inst.Name:lower():find(query, 1, true) then
+						return false
+					end
+					return true
+				end)
+				if okMatch and isMatch and not S.isOwnGui(inst) then
+					table.insert(found, S.describeInstance(inst))
+					if #found >= maxResults then
+						break
+					end
+				end
+			end
+			if #found == 0 then
+				return ("No matches in '%s' (%d instances scanned)."):format(S.pathOf(root), scanned)
+			end
+			return ("%d match(es)%s:\n%s"):format(
+				#found,
+				(#found >= maxResults) and " (limit reached — narrow the search)" or "",
+				table.concat(found, "\n")
+			)
+		end
+	)
+registerTool(
+		"get_properties",
+		"Read specific properties of an instance (any property name, e.g. 'Size, Position, Transparency').",
+		{
+			type = "object",
+			properties = {
+				path = S.strParam("Target path"),
+				names = S.strParam("Comma-separated property names, e.g. 'Size, CFrame, Anchored'"),
+			},
+			required = { "path" },
+		},
+		function(args)
+			local inst, err = S.findTarget(args)
+			if err then
+				return err
+			end
+			local names = S.splitPath(tostring(args.names or ""), "[^,]+")
+			if #names == 0 then
+				return S.describeInstance(inst) .. "\n(Tip: pass 'names' to read specific properties.)"
+			end
+			local lines = { S.pathOf(inst) .. " [" .. inst.ClassName .. "]" }
+			for _, name in ipairs(names) do
+				local ok, value = pcall(function()
+					return inst[name]
+				end)
+				if ok then
+					table.insert(lines, ("%s = %s  (%s)"):format(name, S.fmtValue(value), typeof(value)))
+				else
+					table.insert(lines, ("%s = <unreadable: %s>"):format(name, S.shortErr(value)))
+				end
+			end
+			return table.concat(lines, "\n")
+		end
+	)
+registerTool(
+		"create_instance",
+		"Create a real instance (Part, Frame, TextLabel, TextButton, UICorner, Highlight, Sound, PointLight, ...) and parent it.",
+		{
+			type = "object",
+			properties = {
+				class = S.strParam("Roblox class name, e.g. Part, Frame, TextButton, UICorner"),
+				name = S.strParam("Name for the new instance"),
+				parent_path = S.strParam(
+					"Parent path. Empty = 'Output' ScreenGui for GUI objects, Workspace for everything else."
+				),
+				props = S.strParam('JSON object string of initial properties, e.g. {"Size":"0,200,0,50","Text":"Hi"}'),
+			},
+			required = { "class" },
+		},
+		function(args)
+			local class = S.trim(args.class or args.class_name or "")
+			if class == "" then
+				return "ERROR: missing 'class'."
+			end
+			local props, propErr = S.decodeProps(args.props)
+			if not props then
+				return "ERROR: " .. propErr
+			end
+			local okNew, inst = pcall(Instance.new, class)
+			if not okNew or typeof(inst) ~= "Instance" then
+				return "ERROR: cannot create a '" .. class .. "' (" .. S.shortErr(inst) .. ")."
+			end
+			local parent
+			local parentPath = S.trim(args.parent_path or "")
+			if parentPath == "" and type(props.Parent) == "string" then
+				parentPath = S.trim(props.Parent)
+			end
+			props.Parent = nil
+			if parentPath ~= "" then
+				parent = S.resolvePath(parentPath)
+				if not parent or S.isOwnGui(parent) then
+					pcall(function()
+						inst:Destroy()
+					end)
+					return "ERROR: no usable instance at parent_path '" .. parentPath .. "'."
+				end
+			elseif inst:IsA("LayerCollector") and not inst:IsA("BillboardGui") and not inst:IsA("SurfaceGui") then
+				parent = S.PlayerGui
+			elseif inst:IsA("GuiObject") or inst:IsA("UIComponent") then
+				parent = S.getOutputGui()
+			else
+				parent = workspace
+			end
+			if type(args.name) == "string" and S.trim(args.name) ~= "" then
+				pcall(function()
+					inst.Name = S.trim(args.name)
+				end)
+			end
+			if inst:IsA("ScreenGui") then
+				pcall(function()
+					inst.ResetOnSpawn = false
+				end)
+			end
+			local applied, failed = S.applyProps(inst, props)
+			if inst:IsA("BasePart") and props.Position == nil and props.CFrame == nil then
+				local root = S.getRoot()
+				if root then
+					pcall(function()
+						inst.CFrame = root.CFrame * CFrame.new(0, 0, -8)
+					end)
+				end
+			end
+			local okParent, parentErr = pcall(function()
+				inst.Parent = parent
+			end)
+			if not okParent then
+				pcall(function()
+					inst:Destroy()
+				end)
+				return "ERROR: could not parent into '" .. S.pathOf(parent) .. "': " .. S.shortErr(parentErr)
+			end
+			return ("Created %s '%s' — %d propert%s applied%s.  Path: %s"):format(
+				class,
+				inst.Name,
+				applied,
+				applied == 1 and "y" or "ies",
+				#failed > 0 and ("; FAILED: " .. table.concat(failed, ", ")) or "",
+				S.pathOf(inst)
+			)
+		end
+	)
+registerTool("set_properties", "Write properties straight onto a live instance (client-side).", {
+		type = "object",
+		properties = {
+			path = S.strParam("Target path"),
+			props = S.strParam('JSON object string, e.g. {"Text":"Play","BackgroundColor3":"40,160,80","WalkSpeed":32}'),
+		},
+		required = { "path", "props" },
+	}, function(args)
+		local inst, err = S.findTarget(args)
+		if err then
+			return err
+		end
+		local props, propErr = S.decodeProps(args.props)
+		if not props then
+			return "ERROR: " .. propErr
+		end
+		if next(props) == nil then
+			return "ERROR: 'props' is empty."
+		end
+		local applied, failed, pendingParent = S.applyProps(inst, props)
+		if pendingParent ~= nil then
+			local target = nil
+			local okResolve = true
+			if type(pendingParent) == "string" and S.trim(pendingParent):lower() ~= "nil" then
+				target = S.resolvePath(pendingParent)
+				okResolve = target ~= nil and not S.isOwnGui(target)
+			end
+			if okResolve and not S.isProtectedInstance(inst) then
+				local okSet, setErr = pcall(function()
+					inst.Parent = target
+				end)
+				if okSet then
+					applied += 1
+				else
+					table.insert(failed, "Parent (" .. S.shortErr(setErr) .. ")")
+				end
+			else
+				table.insert(failed, "Parent (invalid or protected target)")
+			end
+		end
+		return ("Applied %d propert%s to '%s'%s."):format(
+			applied,
+			applied == 1 and "y" or "ies",
+			S.pathOf(inst),
+			#failed > 0 and (" — FAILED: " .. table.concat(failed, ", ")) or ""
+		)
+	end)
+registerTool("rename_instance", "Rename an instance (paths that used the old name change too).", {
+		type = "object",
+		properties = {
+			path = S.strParam("Target path"),
+			new_name = S.strParam("New name"),
+		},
+		required = { "path", "new_name" },
+	}, function(args)
+		local inst, err = S.findTarget(args)
+		if err then
+			return err
+		end
+		local newName = S.trim(args.new_name or "")
+		if newName == "" then
+			return "ERROR: missing 'new_name'."
+		end
+		if S.isProtectedInstance(inst) then
+			return "ERROR: refusing to rename a core instance (" .. inst.ClassName .. ")."
+		end
+		local oldName = inst.Name
+		local ok, setErr = pcall(function()
+			inst.Name = newName
+		end)
+		if not ok then
+			return "ERROR: " .. S.shortErr(setErr)
+		end
+		return ("Renamed '%s' to '%s'. New path: %s"):format(oldName, newName, S.pathOf(inst))
+	end)
+registerTool(
+		"delete_instance",
+		"Delete (Destroy) an instance on the client. Services, the LocalPlayer, PlayerGui, Camera and Terrain are protected.",
+		{
+			type = "object",
+			properties = { path = S.strParam("Target path") },
+			required = { "path" },
+		},
+		function(args)
+			local inst, err = S.findTarget(args)
+			if err then
+				return err
+			end
+			if S.isProtectedInstance(inst) then
+				return "ERROR: refusing to delete a core instance (" .. inst.ClassName .. ")."
+			end
+			local where = S.pathOf(inst)
+			local ok, destroyErr = pcall(function()
+				inst:Destroy()
+			end)
+			if not ok then
+				return "ERROR: " .. S.shortErr(destroyErr)
+			end
+			return "Deleted '" .. where .. "'."
+		end
+	)
+registerTool("duplicate_instance", "Clone an instance (with all its children) next to the original.", {
+		type = "object",
+		properties = { path = S.strParam("Target path") },
+		required = { "path" },
+	}, function(args)
+		local inst, err = S.findTarget(args)
+		if err then
+			return err
+		end
+		if S.isProtectedInstance(inst) then
+			return "ERROR: core instances can't be duplicated."
+		end
+		local wasArchivable = inst.Archivable
+		pcall(function()
+			inst.Archivable = true
+		end)
+		local okClone, clone = pcall(function()
+			return inst:Clone()
+		end)
+		pcall(function()
+			inst.Archivable = wasArchivable
+		end)
+		if not okClone or typeof(clone) ~= "Instance" then
+			return "ERROR: this instance can't be cloned."
+		end
+		pcall(function()
+			clone.Name = inst.Name .. "_copy"
+		end)
+		local okParent, parentErr = pcall(function()
+			clone.Parent = inst.Parent
+		end)
+		if not okParent then
+			return "ERROR: " .. S.shortErr(parentErr)
+		end
+		return "Cloned into " .. S.pathOf(clone)
+	end)
+registerTool(
+		"highlight_instance",
+		"Visually highlight a part/model (Highlight) or GUI object (outline) for a few seconds so the user can spot it.",
+		{
+			type = "object",
+			properties = {
+				path = S.strParam("Target path"),
+				seconds = { type = "number", description = "Duration 0.5-30 (default 4)" },
+			},
+			required = { "path" },
+		},
+		function(args)
+			local inst, err = S.findTarget(args)
+			if err then
+				return err
+			end
+			local ok, message = S.highlightInstance(inst, args.seconds)
+			return ok and message or ("ERROR: " .. tostring(message))
+		end
+	)
+registerTool(
+		"get_script_source",
+		"Read a script's source (Source property, or the executor's decompile() when available).",
+		{
+			type = "object",
+			properties = { path = S.strParam("Path of a LocalScript / ModuleScript / Script") },
+			required = { "path" },
+		},
+		function(args)
+			local inst, err = S.findTarget(args)
+			if err then
+				return err
+			end
+			if not inst:IsA("LuaSourceContainer") then
+				return "ERROR: '" .. inst.Name .. "' is a " .. inst.ClassName .. ", not a script."
+			end
+			local src, via = "", "Source"
+			pcall(function()
+				src = tostring(inst.Source or "")
+			end)
+			if src == "" and type(decompile) == "function" then
+				local ok, out = pcall(decompile, inst)
+				if ok and type(out) == "string" then
+					src, via = out, "decompile"
+				end
+			end
+			if src == "" then
+				return "(no source available — this executor can't read or decompile that script)"
+			end
+			return ("-- %s via %s\n%s"):format(S.pathOf(inst), via, S.clip(src, 6000))
+		end
+	)
+registerTool(
+		"list_files",
+		"List files and folders in the user's workspace (the executor workspace folder on their device; '' or '/' = its root). recursive=true walks sub-folders.",
+		{
+			type = "object",
+			properties = {
+				folder = S.strParam(
+					"Folder relative to the workspace root, e.g. '' (root), 'scripts', 'AI_CHATBOT_FILES'"
+				),
+				recursive = {
+					type = "boolean",
+					description = "Also list everything inside sub-folders (max 4 levels / 300 entries)",
+				},
+			},
+		},
+		function(args)
+			local folder, err = S.Files.normalize(args.folder or "")
+			if not folder then
+				return "ERROR: " .. err
+			end
+			if folder ~= "" and not S.Files.isFolder(folder) then
+				return "ERROR: no folder at '" .. folder .. "'. Call list_files with no folder to see the root."
+			end
+			local lines, truncated = {}, false
+			if args.recursive == true or args.recursive == "true" then
+				lines, truncated = S.Files.tree(folder, 4, 300)
+			else
+				local entries, listErr = S.Files.list(folder)
+				if not entries then
+					return "ERROR: " .. listErr
+				end
+				for _, entry in ipairs(entries) do
+					table.insert(lines, entry.folder and (entry.name .. "/") or entry.name)
+				end
+			end
+			local shown = (folder == "") and (S.Workspace.title .. "  (device workspace, root)")
+				or ("/" .. folder .. "  (in " .. S.Workspace.title .. ")")
+			if #lines == 0 then
+				return ("(%s is empty)"):format(shown)
+			end
+			return ("%s — %d entr%s%s (folders end with /):\n%s"):format(
+				shown,
+				#lines,
+				(#lines == 1) and "y" or "ies",
+				truncated and ", truncated" or "",
+				table.concat(lines, "\n")
+			)
+		end
+	)
+registerTool(
+		"read_file",
+		"Read a text file from the user's workspace. A bare name is enough when it's unique (e.g. 'notes' finds 'docs/notes.md'). Optional start_line / end_line read a slice.",
+		{
+			type = "object",
+			properties = {
+				path = S.strParam("File path relative to the workspace root, e.g. 'notes.md' or 'scripts/fly.lua'"),
+				start_line = { type = "integer", description = "First line to return (1-based, optional)" },
+				end_line = { type = "integer", description = "Last line to return (optional)" },
+			},
+			required = { "path" },
+		},
+		function(args)
+			local path, findErr = S.Files.resolve(args.path or args.name or "")
+			if not path then
+				return "ERROR: " .. tostring(findErr) .. " Use list_files / search_files to find it."
+			end
+			local content, readErr = S.Files.read(path)
+			if not content then
+				return "ERROR: " .. tostring(readErr)
+			end
+			if not S.Files.isText(content) then
+				return ("'%s' is a binary file (%s) — it can't be shown as text."):format(
+					path,
+					S.Files.formatSize(#content)
+				)
+			end
+			local total = S.Files.lineCount(content)
+			local first, last = tonumber(args.start_line), tonumber(args.end_line)
+			if first or last then
+				first = math.clamp(math.floor(first or 1), 1, total)
+				last = math.clamp(math.floor(last or total), first, total)
+				local out, n = {}, 0
+				for line in (content .. "\n"):gmatch("(.-)\n") do
+					n += 1
+					if n >= first and n <= last then
+						table.insert(out, line)
+					end
+					if n > last then
+						break
+					end
+				end
+				return ("-- %s  (lines %d-%d of %d)\n%s"):format(
+					path,
+					first,
+					last,
+					total,
+					S.Files.clip(table.concat(out, "\n"), 20000)
+				)
+			end
+			return ("-- %s  (%d lines, %s)\n%s"):format(
+				path,
+				total,
+				S.Files.formatSize(#content),
+				S.Files.clip(content, 20000)
+			)
+		end
+	)
+registerTool(
+		"write_file",
+		"Create a new file or fully overwrite one in the user's workspace (missing folders are created). For small changes to an existing file prefer edit_file.",
+		{
+			type = "object",
+			properties = {
+				path = S.strParam("File path relative to the workspace root, e.g. 'notes.md' or 'scripts/esp.lua'"),
+				content = S.strParam("The complete text content of the file"),
+			},
+			required = { "path", "content" },
+		},
+		function(args)
+			local wanted = S.trim(args.path or args.name or "")
+			if wanted == "" then
+				return "ERROR: missing 'path'."
+			end
+			local existed = S.Files.isFile(wanted)
+			local content = tostring(args.content or "")
+			local path, err = S.Files.write(wanted, content)
+			if not path then
+				return "ERROR: " .. tostring(err)
+			end
+			return ("%s %s — %d lines, %s (verified)."):format(
+				existed and "Overwrote" or "Created",
+				path,
+				S.Files.lineCount(content),
+				S.Files.formatSize(#content)
+			)
+		end
+	)
+registerTool(
+		"edit_file",
+		"Edit an existing workspace file by exact find & replace: old_text must match the file exactly once (include enough surrounding lines), or set replace_all. Empty old_text appends new_text to the end.",
+		{
+			type = "object",
+			properties = {
+				path = S.strParam("File path relative to the workspace root"),
+				old_text = S.strParam("Exact text to find (copy it from read_file). Empty = append"),
+				new_text = S.strParam("Replacement text"),
+				replace_all = { type = "boolean", description = "Replace every occurrence instead of exactly one" },
+			},
+			required = { "path", "new_text" },
+		},
+		function(args)
+			local path, findErr = S.Files.resolve(args.path or "")
+			if not path then
+				return "ERROR: " .. tostring(findErr) .. " (use write_file to create a new file)"
+			end
+			local content, readErr = S.Files.read(path)
+			if not content then
+				return "ERROR: " .. tostring(readErr)
+			end
+			local oldText = tostring(args.old_text or "")
+			local newText = tostring(args.new_text or "")
+			local result
+			if oldText == "" then
+				local sep = (content ~= "" and content:sub(-1) ~= "\n") and "\n" or ""
+				result = content .. sep .. newText
+			else
+				local usesCRLF = content:find("\r\n", 1, true) ~= nil
+				if usesCRLF and not oldText:find("\r\n", 1, true) then
+					oldText = oldText:gsub("\n", "\r\n")
+					newText = newText:gsub("\r?\n", "\r\n")
+				end
+				local count, from = 0, 1
+				while true do
+					local a, b = content:find(oldText, from, true)
+					if not a then
+						break
+					end
+					count += 1
+					from = b + 1
+				end
+				if count == 0 then
+					return "ERROR: old_text was not found in "
+						.. path
+						.. " (it must match exactly, including spaces / indentation). read_file it again and copy the exact lines."
+				end
+				if count > 1 and not (args.replace_all == true or args.replace_all == "true") then
+					return ("ERROR: old_text appears %d times in %s — include more surrounding lines so it matches once, or set replace_all."):format(
+						count,
+						path
+					)
+				end
+				local parts, pos = {}, 1
+				while true do
+					local a, b = content:find(oldText, pos, true)
+					if not a then
+						break
+					end
+					table.insert(parts, content:sub(pos, a - 1))
+					table.insert(parts, newText)
+					pos = b + 1
+				end
+				table.insert(parts, content:sub(pos))
+				result = table.concat(parts)
+				local saved, err = S.Files.write(path, result)
+				if not saved then
+					return "ERROR: " .. tostring(err)
+				end
+				return ("Edited %s — replaced %d occurrence(s); now %d lines (verified)."):format(
+					path,
+					count,
+					S.Files.lineCount(result)
+				)
+			end
+			local saved, err = S.Files.write(path, result)
+			if not saved then
+				return "ERROR: " .. tostring(err)
+			end
+			return ("Appended to %s — now %d lines (verified)."):format(path, S.Files.lineCount(result))
+		end
+	)
+registerTool(
+		"search_files",
+		"Search the user's workspace for files whose NAME contains the text and (by default) files whose CONTENT contains it (shows matching lines).",
+		{
+			type = "object",
+			properties = {
+				query = S.strParam("Text to look for (case-insensitive)"),
+				folder = S.strParam("Limit to this folder (optional, default: whole workspace)"),
+				search_content = { type = "boolean", description = "Also search inside text files (default true)" },
+				max_results = { type = "integer", description = "Max results (default 25, max 100)" },
+			},
+			required = { "query" },
+		},
+		function(args)
+			local folder, err = S.Files.normalize(args.folder or "")
+			if not folder then
+				return "ERROR: " .. err
+			end
+			local inContent = not (args.search_content == false or args.search_content == "false")
+			local results, searchErr = S.Files.search(tostring(args.query or ""), folder, inContent, args.max_results)
+			if not results then
+				return "ERROR: " .. tostring(searchErr)
+			end
+			return S.Files.formatSearch(tostring(args.query), results)
+		end
+	)
+registerTool("make_folder", "Create a folder (and any missing parent folders) in the user's workspace.", {
+		type = "object",
+		properties = { path = S.strParam("Folder path relative to the workspace root, e.g. 'projects/ui'") },
+		required = { "path" },
+	}, function(args)
+		local path, err = S.Files.makeFolder(args.path or "")
+		if not path then
+			return "ERROR: " .. tostring(err)
+		end
+		return "Folder ready: " .. path
+	end)
+registerTool(
+		"delete_file",
+		"Permanently delete a file or folder from the user's workspace. Only when the user clearly asked for it.",
+		{
+			type = "object",
+			properties = { path = S.strParam("Exact file or folder path relative to the workspace root") },
+			required = { "path" },
+		},
+		function(args)
+			local path, err = S.Files.delete(args.path or "")
+			if not path then
+				return "ERROR: " .. tostring(err)
+			end
+			return "Deleted " .. path
+		end
+	)
+registerTool(
+		"web_search",
+		"Search the web (DuckDuckGo by default) and get titles, URLs and snippets. Use it for anything current, factual or outside your knowledge; then fetch_url the best result if you need details.",
+		{
+			type = "object",
+			properties = {
+				query = S.strParam("Search query"),
+				max_results = { type = "integer", description = "1-10 results (default 6)" },
+			},
+			required = { "query" },
+		},
+		function(args)
+			local query = S.trim(args.query or "")
+			local list, engine = S.Web.search(query, args.max_results)
+			if not list then
+				return "ERROR: web search failed — " .. tostring(engine)
+			end
+			return S.Web.formatResults(query, list, engine)
+		end
+	)
+registerTool(
+		"fetch_url",
+		"Download a web page (or raw text / JSON) and return its readable text — use after web_search, or for a URL the user gave.",
+		{
+			type = "object",
+			properties = {
+				url = S.strParam("Full URL (https://...)"),
+				max_chars = { type = "integer", description = "Max characters of text to return (500-30000, default 8000)" },
+			},
+			required = { "url" },
+		},
+		function(args)
+			local title, text = S.Web.fetch(args.url or "", args.max_chars)
+			if not title then
+				return "ERROR: " .. tostring(text)
+			end
+			return ("-- %s\n-- %s\n%s"):format(tostring(args.url), (title ~= "") and title or "(no title)", text)
+		end
+	)
+registerTool(
+		"search_workspace",
+		"Quick local lookup: files in the user's device workspace (names and contents) plus game instances whose name matches. Use it alongside web_search for lookup questions, and to check whether a library or script already exists locally.",
+		{
+			type = "object",
+			properties = { query = S.strParam("Name or keywords to look for, e.g. 'Rayfield'") },
+			required = { "query" },
+		},
+		function(args)
+			local out, err = S.AI.searchWorkspace(args.query or "")
+			if not out then
+				return "ERROR: " .. tostring(err)
+			end
+			return out
+		end
+	)
+registerTool(
+		"list_assets",
+		"List files in the user's device workspace whose path starts with a prefix (e.g. 'scripts/' or 'images/ui'). An empty prefix lists everything (first 200 paths).",
+		{
+			type = "object",
+			properties = { prefix = S.strParam("Path prefix relative to the workspace root; '' = everything") },
+		},
+		function(args)
+			if not S.FS.listfiles then
+				return "ERROR: listfiles is not available on this executor."
+			end
+			local prefix = S.trim(args.prefix or ""):gsub("\\", "/"):gsub("^/+", ""):lower()
+			local shown, total = {}, 0
+			for _, path in ipairs(S.Files.allFiles()) do
+				if path:lower():sub(1, #prefix) == prefix then
+					total += 1
+					if #shown < 200 then
+						table.insert(shown, path)
+					end
+				end
+			end
+			if total == 0 then
+				return ("No assets under '%s'."):format(prefix)
+			end
+			return ("%d asset(s) under '%s'%s:\n%s"):format(
+				total,
+				prefix,
+				(total > #shown) and (" (first %d shown)"):format(#shown) or "",
+				table.concat(shown, "\n")
+			)
+		end
+	)
+registerTool("notify_user", "Show a toast notification to the user (kind: info/success/warn/error).", {
+		type = "object",
+		properties = {
+			text = S.strParam("Message text"),
+			kind = S.strParam("info | success | warn | error"),
+		},
+		required = { "text" },
+	}, function(args)
+		S.notify(tostring(args.text or ""), tostring(args.kind or "info"), 3.5)
+		return "notified"
+	end)
+registerTool(
+		"run_lua",
+		"Run arbitrary Luau code right now via loadstring (the `bot` helper is available). Returns the chunk's return values and printed output.",
+		{
+			type = "object",
+			properties = { code = S.strParam("Luau code to execute") },
+			required = { "code" },
+		},
+		function(args)
+			local code = tostring(args.code or "")
+			if not code:match("%S") then
+				return "ERROR: empty code."
+			end
+			local captured = {}
+			local chunk, compileErr = S.compileWithBot(code, "AIChatBot_Tool", captured)
+			if not chunk then
+				return "ERROR: " .. tostring(compileErr)
+			end
+			return S.runChunk(chunk, captured)
+		end
+	)
+registerTool(
+		"computer_use",
+		"Drive the user's virtual mouse and keyboard like a real desktop: move the mouse, left/right click, hold W/A/S/D or Space to walk and jump, hold Shift to sprint, drag to turn the camera. Use hold_key durations for movement (e.g. key='w', duration=1.5) and release_key to stop.",
+		{
+			type = "object",
+			properties = {
+				action = S.strParam("move_mouse | click | press_key | hold_key | release_key | drag"),
+				key = S.strParam(
+					"Key for press_key/hold_key/release_key: w, a, s, d, space, shift, ctrl, e, f, q, 1-9/0, or any Enum.KeyCode name"
+				),
+				duration = { type = "number", description = "hold_key: seconds to hold the key (0.05-8, default 0.5)" },
+				x = { type = "integer", description = "move_mouse/drag: pixels right (+) or left (-)" },
+				y = { type = "integer", description = "move_mouse/drag: pixels down (+) or up (-)" },
+				button = S.strParam("click/drag button: left (default) or right (right-drag turns the camera)"),
+				steps = { type = "integer", description = "drag: how many small mouse moves (1-40, default 8)" },
+			},
+			required = { "action" },
+		},
+		function(args)
+			local action = tostring(args.action or ""):lower():gsub("[%s_]+", "_")
+			if action == "move_mouse" or action == "mousemove" then
+				local dx = math.clamp(math.floor(tonumber(args.x) or 0), -2000, 2000)
+				local dy = math.clamp(math.floor(tonumber(args.y) or 0), -2000, 2000)
+				if S.InputSim.mousemoverel then
+					S.InputSim.mousemoverel(dx, dy)
+					return ("Moved the mouse by (%d, %d)."):format(dx, dy)
+				elseif S.InputSim.mousemoveabs then
+					local ok, pos = pcall(function()
+						return S.UserInputService:GetMouseLocation()
+					end)
+					local base = (ok and pos) and Vector2.new(pos.X, pos.Y) or Vector2.zero
+					S.InputSim.mousemoveabs(base.X + dx, base.Y + dy)
+					return ("Moved the mouse to (%d, %d)."):format(base.X + dx, base.Y + dy)
+				end
+				return "ERROR: this executor has no mousemoverel / mousemoveabs — virtual mouse movement is unavailable."
+			elseif action == "click" or action == "left_click" or action == "right_click" then
+				local right = (tostring(args.button or ""):lower():find("right") ~= nil) or action == "right_click"
+				if right then
+					if S.InputSim.mouse2click then
+						S.InputSim.mouse2click()
+						return "Right-clicked."
+					elseif S.InputSim.virtualUser then
+						pcall(function()
+							S.InputSim.virtualUser:CaptureController()
+							S.InputSim.virtualUser:ClickButton2(Vector2.new())
+						end)
+						return "Right-clicked (VirtualUser)."
+					end
+					return "ERROR: this executor has no right-click function."
+				end
+				if S.InputSim.mouse1click then
+					S.InputSim.mouse1click()
+					return "Left-clicked."
+				elseif S.InputSim.virtualUser then
+					pcall(function()
+						S.InputSim.virtualUser:CaptureController()
+						S.InputSim.virtualUser:ClickButton1(Vector2.new())
+					end)
+					return "Left-clicked (VirtualUser)."
+				end
+				return "ERROR: this executor has no mouse click function."
+			elseif action == "press_key" or action == "presskey" then
+				local kc = S.InputSim.resolveKey(args.key)
+				if not kc then
+					return "ERROR: unknown key '"
+						.. tostring(args.key)
+						.. "' (try w/a/s/d/space/shift or an Enum.KeyCode name)."
+				end
+				local how = S.InputSim.sendKey(kc, true)
+				if not how then
+					return "ERROR: this executor has no keypress/ VirtualInputManager — can't send keys."
+				end
+				task.wait(0.06)
+				S.InputSim.sendKey(kc, false)
+				return ("Pressed %s (via %s)."):format(kc.Name, how)
+			elseif action == "hold_key" or action == "holdkey" then
+				local kc = S.InputSim.resolveKey(args.key)
+				if not kc then
+					return "ERROR: unknown key '"
+						.. tostring(args.key)
+						.. "' (try w/a/s/d/space/shift or an Enum.KeyCode name)."
+				end
+				local duration = math.clamp(tonumber(args.duration) or 0.5, 0.05, 8)
+				local how = S.InputSim.sendKey(kc, true)
+				if not how then
+					return "ERROR: this executor has no keypress / VirtualInputManager — can't send keys."
+				end
+				S.InputSim.held[kc.Name] = true
+				task.wait(duration)
+				S.InputSim.sendKey(kc, false)
+				S.InputSim.held[kc.Name] = nil
+				return ("Held %s for %ss (via %s) — movement done."):format(kc.Name, S.fmtNum(duration), how)
+			elseif action == "release_key" or action == "releasekey" then
+				local kc = S.InputSim.resolveKey(args.key)
+				if not kc then
+					return "ERROR: unknown key '" .. tostring(args.key) .. "'."
+				end
+				S.InputSim.sendKey(kc, false)
+				S.InputSim.held[kc.Name] = nil
+				return ("Released %s."):format(kc.Name)
+			elseif action == "drag" then
+				local dx = math.clamp(math.floor(tonumber(args.x) or 0), -2000, 2000)
+				local dy = math.clamp(math.floor(tonumber(args.y) or 0), -2000, 2000)
+				local steps = math.clamp(math.floor(tonumber(args.steps) or 8), 1, 40)
+				local right = (tostring(args.button or ""):lower():find("right") ~= nil)
+				local pressFn = right and S.InputSim.mouse2press or S.InputSim.mouse1press
+				local releaseFn = right and S.InputSim.mouse2release or S.InputSim.mouse1release
+				if not (S.InputSim.mousemoverel and pressFn and releaseFn) then
+					return "ERROR: drag needs mousemoverel plus mouse press/release functions, which this executor doesn't expose."
+				end
+				pcall(pressFn)
+				for i = 1, steps do
+					S.InputSim.mousemoverel(dx / steps, dy / steps)
+					task.wait(0.016)
+				end
+				pcall(releaseFn)
+				return ("Dragged the %s mouse button by (%d, %d)."):format(right and "right" or "left", dx, dy)
+			end
+			return ("ERROR: unknown computer_use action '%s' — use move_mouse, click, press_key, hold_key, release_key or drag."):format(
+				tostring(args.action)
+			)
+		end
+	)
+registerTool(
+		"fire_keybind",
+		"Fire a game keybind exactly as if the user pressed that key (e.g. 'e' to interact, 'q' for an ability). Fires the game's own input connections first (works while chat is focused), then falls back to a real key press. Use hold to keep it pressed.",
+		{
+			type = "object",
+			properties = {
+				key = S.strParam("The bound key, e.g. 'e', 'q', 'f', 'r', 'space', 'one'"),
+				hold = {
+					type = "number",
+					description = "Seconds to keep the bind held (0-10, default 0.1; the release is fired after)",
+				},
+			},
+			required = { "key" },
+		},
+		function(args)
+			local kc = S.InputSim.resolveKey(args.key)
+			if not kc then
+				return "ERROR: unknown key '" .. tostring(args.key) .. "' (try e/q/f/r/space or an Enum.KeyCode name)."
+			end
+			local hold = math.clamp(tonumber(args.hold) or 0.1, 0, 10)
+			local fired = 0
+			if S.InputSim.getconnections then
+				local function fakeInput(state)
+					return {
+						KeyCode = kc,
+						UserInputType = Enum.UserInputType.Keyboard,
+						UserInputState = state,
+						Position = Vector3.new(0, 0, 0),
+					}
+				end
+				local function fireSignal(signal, fake)
+					local okList, list = pcall(S.InputSim.getconnections, signal)
+					if not okList or type(list) ~= "table" then
+						return
+					end
+					for _, conn in ipairs(list) do
+						local callable = type(conn.Fire) == "function" or type(conn.Function) == "function"
+						if callable then
+							local okFire = pcall(function()
+								if type(conn.Fire) == "function" then
+									conn:Fire(fake)
+								else
+									conn.Function(fake)
+								end
+							end)
+							if okFire then
+								fired += 1
+							end
+						end
+					end
+				end
+				fireSignal(S.UserInputService.InputBegan, fakeInput(Enum.UserInputState.Begin))
+				if hold > 0 then
+					task.wait(hold)
+				end
+				fireSignal(S.UserInputService.InputEnded, fakeInput(Enum.UserInputState.End))
+				if fired > 0 then
+					return ("Fired the '%s' keybind through %d input connection(s)%s."):format(
+						kc.Name,
+						fired,
+						hold > 0 and (" held for " .. S.fmtNum(hold) .. "s") or ""
+					)
+				end
+			end
+			local how = S.InputSim.sendKey(kc, true)
+			if how then
+				task.wait(math.max(hold, 0.06))
+				S.InputSim.sendKey(kc, false)
+				return ("Fired '%s' with a real key press (via %s)."):format(kc.Name, how)
+			end
+			return "ERROR: this executor has no getconnections / keypress — firing keybinds is unavailable."
+		end
+	)
+
+local function parseVector(text)
+	local nums = {}
+	for n in tostring(text or ""):gmatch("-?%d+%.?%d*") do
+		table.insert(nums, tonumber(n))
+	end
+	if #nums >= 3 then
+		return Vector3.new(nums[1], nums[2], nums[3])
+	end
+	return nil
+end
+
+local function findPlayer(name, allowPartial)
+	local needle = (S.trim(tostring(name or "")):lower():gsub("^@", ""))
+	if needle == "" then
+		return nil
+	end
+	if needle == "me" or needle == "myself" or needle == "self" then
+		return S.LocalPlayer
+	end
+	local partial
+	for _, plr in ipairs(S.Players:GetPlayers()) do
+		local user, display = plr.Name:lower(), plr.DisplayName:lower()
+		if user == needle or display == needle then
+			return plr
+		end
+		if allowPartial and not partial and (user:sub(1, #needle) == needle or display:sub(1, #needle) == needle) then
+			partial = plr
+		end
+	end
+	return partial
+end
+
+local function positionOf(inst)
+	if typeof(inst) ~= "Instance" then
+		return nil
+	end
+	if inst:IsA("Player") then
+		local char = inst.Character
+		local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
+		return root and root.Position
+	end
+	local ok, pos = pcall(function()
+		if inst:IsA("BasePart") then
+			return inst.Position
+		elseif inst:IsA("Model") then
+			return inst:GetPivot().Position
+		elseif inst:IsA("Attachment") then
+			return inst.WorldPosition
+		end
+		local part = inst:FindFirstAncestorWhichIsA("BasePart")
+		return part and part.Position
+	end)
+	return ok and pos or nil
+end
+
+local function spotFromText(text)
+	text = S.trim(tostring(text or ""))
+	if text == "" then
+		return nil, "no target given"
+	end
+	if text:match("^[%s%d%.,%-%(%)]+$") then
+		local v = parseVector(text)
+		if v then
+			return v, ("(%s, %s, %s)"):format(S.fmtNum(v.X), S.fmtNum(v.Y), S.fmtNum(v.Z))
+		end
+	end
+	local function fromPlayer(plr)
+		local pos = positionOf(plr)
+		if not pos then
+			return nil, plr.Name .. " has no character right now"
+		end
+		return pos, ("player %s (@%s)"):format(plr.DisplayName, plr.Name)
+	end
+	local exact = findPlayer(text, false)
+	if exact then
+		return fromPlayer(exact)
+	end
+	local inst = S.resolvePath(text)
+	if inst then
+		local pos = positionOf(inst)
+		if not pos then
+			return nil, "'" .. S.pathOf(inst) .. "' has no world position"
+		end
+		return pos, S.pathOf(inst)
+	end
+	local partial = findPlayer(text, true)
+	if partial then
+		return fromPlayer(partial)
+	end
+	return nil, "could not find '" .. text .. "' (give an instance path, a player name, or 'x, y, z')"
+end
+
+local function getMyHumanoid()
+	local char = S.LocalPlayer.Character
+	return char and char:FindFirstChildOfClass("Humanoid"), char
+end
+
+local function isOnScreen(gui)
+	local node = gui
+	while node and node ~= game do
+		if node:IsA("GuiObject") and not node.Visible then
+			return false
+		end
+		if node:IsA("LayerCollector") then
+			return node.Enabled
+		end
+		node = node.Parent
+	end
+	return false
+end
+
+local function guiRoot(args)
+	if S.trim(args.root_path or "") ~= "" then
+		local inst, err = S.findTarget(args, "root_path")
+		if err then
+			return nil, err
+		end
+		return inst
+	end
+	return S.PlayerGui
+end
+
+registerTool(
+		"get_character_state",
+		"Your own character right now: health, WalkSpeed, jump, HipHeight, humanoid state, floor material, position, speed, sitting, equipped tool and gravity.",
+		nil,
+		function()
+			local hum, char = getMyHumanoid()
+			if not char then
+				return "You have no character right now (dead or not spawned yet)."
+			end
+			local lines = { "Character: " .. S.pathOf(char) }
+			if hum then
+				pcall(function()
+					table.insert(lines, ("Health %s/%s  WalkSpeed %s  %s  HipHeight %s"):format(
+						S.fmtNum(S.round(hum.Health, 1)),
+						S.fmtNum(hum.MaxHealth),
+						S.fmtNum(hum.WalkSpeed),
+						hum.UseJumpPower and ("JumpPower " .. S.fmtNum(hum.JumpPower))
+							or ("JumpHeight " .. S.fmtNum(hum.JumpHeight)),
+						S.fmtNum(hum.HipHeight)
+					))
+					table.insert(lines, ("State %s  Floor %s  Sitting %s  Rig %s"):format(
+						hum:GetState().Name,
+						hum.FloorMaterial.Name,
+						tostring(hum.Sit),
+						hum.RigType.Name
+					))
+				end)
+			else
+				table.insert(lines, "(no Humanoid)")
+			end
+			local root = S.getRoot()
+			if root then
+				pcall(function()
+					table.insert(lines, ("Position %s  Speed %s studs/s"):format(
+						S.fmtValue(root.Position),
+						S.fmtNum(S.round(root.AssemblyLinearVelocity.Magnitude, 1))
+					))
+				end)
+			end
+			local tool = char:FindFirstChildOfClass("Tool")
+			table.insert(lines, "Equipped tool: " .. (tool and tool.Name or "none"))
+			table.insert(lines, "Workspace.Gravity " .. S.fmtNum(workspace.Gravity))
+			return table.concat(lines, "\n")
+		end
+	)
+registerTool(
+		"set_humanoid",
+		"Change your own character's movement stats (client-side): WalkSpeed, JumpPower / JumpHeight, HipHeight and Workspace gravity. reset=true restores Roblox defaults. The server may reset these.",
+		{
+			type = "object",
+			properties = {
+				walk_speed = { type = "number", description = "0-500 (default Roblox 16)" },
+				jump_power = { type = "number", description = "0-1000 (default 50; switches to UseJumpPower)" },
+				jump_height = { type = "number", description = "0-500 (default 7.2; switches to JumpHeight)" },
+				hip_height = { type = "number", description = "0-50" },
+				gravity = { type = "number", description = "Workspace.Gravity 0-1000 (default 196.2)" },
+				reset = { type = "boolean", description = "Restore defaults: WalkSpeed 16, JumpPower 50, gravity 196.2" },
+			},
+		},
+		function(args)
+			local hum = getMyHumanoid()
+			if not hum then
+				return "ERROR: you have no Humanoid right now."
+			end
+			local done, failed = {}, {}
+			local function set(label, fn)
+				local ok, err = pcall(fn)
+				if ok then
+					table.insert(done, label)
+				else
+					table.insert(failed, label .. " (" .. S.shortErr(err) .. ")")
+				end
+			end
+			if args.reset == true or args.reset == "true" then
+				set("WalkSpeed=16", function()
+					hum.WalkSpeed = 16
+				end)
+				set("JumpPower=50", function()
+					hum.UseJumpPower = true
+					hum.JumpPower = 50
+				end)
+				set("Gravity=196.2", function()
+					workspace.Gravity = 196.2
+				end)
+			end
+			local ws = tonumber(args.walk_speed)
+			if ws then
+				ws = math.clamp(ws, 0, 500)
+				set("WalkSpeed=" .. S.fmtNum(ws), function()
+					hum.WalkSpeed = ws
+				end)
+			end
+			local jp = tonumber(args.jump_power)
+			if jp then
+				jp = math.clamp(jp, 0, 1000)
+				set("JumpPower=" .. S.fmtNum(jp), function()
+					hum.UseJumpPower = true
+					hum.JumpPower = jp
+				end)
+			end
+			local jh = tonumber(args.jump_height)
+			if jh then
+				jh = math.clamp(jh, 0, 500)
+				set("JumpHeight=" .. S.fmtNum(jh), function()
+					hum.UseJumpPower = false
+					hum.JumpHeight = jh
+				end)
+			end
+			local hh = tonumber(args.hip_height)
+			if hh then
+				hh = math.clamp(hh, 0, 50)
+				set("HipHeight=" .. S.fmtNum(hh), function()
+					hum.HipHeight = hh
+				end)
+			end
+			local g = tonumber(args.gravity)
+			if g then
+				g = math.clamp(g, 0, 1000)
+				set("Gravity=" .. S.fmtNum(g), function()
+					workspace.Gravity = g
+				end)
+			end
+			if #done == 0 and #failed == 0 then
+				return "ERROR: give at least one of walk_speed, jump_power, jump_height, hip_height, gravity, or reset=true."
+			end
+			return ("Set %s%s. (Client-side — the game may reset or reject it.)"):format(
+				#done > 0 and table.concat(done, ", ") or "nothing",
+				#failed > 0 and ("; FAILED: " .. table.concat(failed, ", ")) or ""
+			)
+		end
+	)
+registerTool(
+		"teleport_to",
+		"Instantly move your own character to a target: an instance path ('Workspace/Spawn'), a player name, or coordinates 'x, y, z'.",
+		{
+			type = "object",
+			properties = {
+				target = S.strParam("Instance path, player name, or 'x, y, z'"),
+				height_offset = { type = "number", description = "Studs above the target (default 3)" },
+			},
+			required = { "target" },
+		},
+		function(args)
+			local hum = getMyHumanoid()
+			local root = S.getRoot()
+			if not root then
+				return "ERROR: you have no character to move."
+			end
+			local pos, label = spotFromText(args.target)
+			if not pos then
+				return "ERROR: " .. label
+			end
+			local offset = math.clamp(tonumber(args.height_offset) or 3, -50, 200)
+			local dest = pos + Vector3.new(0, offset, 0)
+			local ok, err = pcall(function()
+				if hum and hum.Sit then
+					hum.Sit = false
+				end
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.CFrame = CFrame.new(dest) * root.CFrame.Rotation
+			end)
+			if not ok then
+				return "ERROR: " .. S.shortErr(err)
+			end
+			return ("Teleported to %s at %s."):format(label, S.fmtValue(dest))
+		end
+	)
+registerTool(
+		"walk_to",
+		"Walk your own character to a target with Roblox pathfinding (jumps over obstacles), like a real player. Target = instance path, player name, or 'x, y, z'. Waits until arrival or timeout.",
+		{
+			type = "object",
+			properties = {
+				target = S.strParam("Instance path, player name, or 'x, y, z'"),
+				timeout = { type = "number", description = "Give up after this many seconds (2-60, default 20)" },
+				direct = { type = "boolean", description = "Skip pathfinding and walk in a straight line" },
+			},
+			required = { "target" },
+		},
+		function(args)
+			local hum = getMyHumanoid()
+			local root = S.getRoot()
+			if not (hum and root) then
+				return "ERROR: you have no character to walk."
+			end
+			local goal, label = spotFromText(args.target)
+			if not goal then
+				return "ERROR: " .. label
+			end
+			local timeLimit = math.clamp(tonumber(args.timeout) or 20, 2, 60)
+			local started = os.clock()
+			local waypoints
+			if not (args.direct == true or args.direct == "true") then
+				local okPath, path = pcall(function()
+					local p = game:GetService("PathfindingService"):CreatePath({ AgentCanJump = true, AgentCanClimb = true })
+					p:ComputeAsync(root.Position, goal)
+					return p
+				end)
+				if okPath and path and path.Status == Enum.PathStatus.Success then
+					waypoints = path:GetWaypoints()
+				end
+			end
+			local mode = waypoints and ("pathfinding, " .. #waypoints .. " waypoints") or "straight line"
+			waypoints = waypoints or { { Position = goal, Action = Enum.PathWaypointAction.Walk } }
+			for _, wp in ipairs(waypoints) do
+				if hum.Health <= 0 then
+					return "ERROR: you died on the way."
+				end
+				if os.clock() - started > timeLimit then
+					return ("Stopped after %ss (timeout) — still %s studs from %s."):format(
+						S.fmtNum(timeLimit),
+						S.fmtNum(S.round((root.Position - goal).Magnitude, 1)),
+						label
+					)
+				end
+				if wp.Action == Enum.PathWaypointAction.Jump then
+					hum.Jump = true
+				end
+				hum:MoveTo(wp.Position)
+				local finished = false
+				local conn = hum.MoveToFinished:Connect(function()
+					finished = true
+				end)
+				local stepStart = os.clock()
+				while not finished and os.clock() - stepStart < 4 and os.clock() - started < timeLimit do
+					task.wait(0.05)
+				end
+				conn:Disconnect()
+			end
+			return ("Walked toward %s (%s) — now %s studs away."):format(
+				label,
+				mode,
+				S.fmtNum(S.round((root.Position - goal).Magnitude, 1))
+			)
+		end
+	)
+registerTool(
+		"camera_control",
+		"Control your camera: look_at a target, set fov, zoom to a distance, first_person / third_person, or reset to normal.",
+		{
+			type = "object",
+			properties = {
+				action = S.strParam("look_at | fov | zoom | first_person | third_person | reset"),
+				target = S.strParam("look_at: instance path, player name, or 'x, y, z'"),
+				value = { type = "number", description = "fov: 1-120 degrees · zoom: 0.5-400 studs" },
+			},
+			required = { "action" },
+		},
+		function(args)
+			local cam = workspace.CurrentCamera
+			if not cam then
+				return "ERROR: there is no camera right now."
+			end
+			local plr = S.LocalPlayer
+			local action = S.trim(tostring(args.action or "")):lower():gsub("[%s%-]+", "_")
+			if action == "look_at" or action == "lookat" then
+				local pos, label = spotFromText(args.target)
+				if not pos then
+					return "ERROR: " .. label
+				end
+				local ok, err = pcall(function()
+					cam.CFrame = CFrame.lookAt(cam.CFrame.Position, pos)
+				end)
+				if not ok then
+					return "ERROR: " .. S.shortErr(err)
+				end
+				return "Pointed the camera at " .. label .. " (the default camera may drift back as you move)."
+			elseif action == "fov" then
+				local v = math.clamp(tonumber(args.value) or 70, 1, 120)
+				cam.FieldOfView = v
+				return "FieldOfView set to " .. S.fmtNum(v) .. "."
+			elseif action == "zoom" then
+				local v = math.clamp(tonumber(args.value) or 12.5, 0.5, 400)
+				local ok, err = pcall(function()
+					local oldMin, oldMax = plr.CameraMinZoomDistance, plr.CameraMaxZoomDistance
+					plr.CameraMaxZoomDistance = math.max(oldMax, v)
+					plr.CameraMinZoomDistance = v
+					task.wait(0.15)
+					plr.CameraMinZoomDistance = math.min(oldMin, v)
+				end)
+				if not ok then
+					return "ERROR: " .. S.shortErr(err)
+				end
+				return "Zoomed the camera to about " .. S.fmtNum(v) .. " studs."
+			elseif action == "first_person" then
+				plr.CameraMode = Enum.CameraMode.LockFirstPerson
+				return "Locked to first person."
+			elseif action == "third_person" then
+				plr.CameraMode = Enum.CameraMode.Classic
+				return "Back to third person (Classic)."
+			elseif action == "reset" then
+				pcall(function()
+					plr.CameraMode = Enum.CameraMode.Classic
+					cam.CameraType = Enum.CameraType.Custom
+					cam.FieldOfView = 70
+					local hum = getMyHumanoid()
+					if hum then
+						cam.CameraSubject = hum
+					end
+				end)
+				return "Camera reset (Custom, FOV 70, following your character)."
+			end
+			return "ERROR: unknown action '" .. tostring(args.action) .. "' — use look_at, fov, zoom, first_person, third_person or reset."
+		end
+	)
+
+registerTool(
+		"mouse_target",
+		"What the user's mouse is pointing at right now: the 3D part/model (and player, if any) under the cursor, the hit position, and any GUI objects under the cursor.",
+		nil,
+		function()
+			local lines = {}
+			local okMouse, mouse = pcall(function()
+				return S.LocalPlayer:GetMouse()
+			end)
+			if okMouse and mouse then
+				pcall(function()
+					local target = mouse.Target
+					table.insert(lines, "3D hit position: " .. S.fmtValue(mouse.Hit.Position))
+					table.insert(lines, "Part under mouse: " .. (target and S.describeInstance(target) or "none (sky / nothing)"))
+					if target then
+						local model = target:FindFirstAncestorOfClass("Model")
+						if model then
+							local owner = S.Players:GetPlayerFromCharacter(model)
+							table.insert(lines, "Model: " .. S.pathOf(model) .. (owner and ("  [PLAYER @" .. owner.Name .. "]") or ""))
+						end
+					end
+				end)
+			end
+			pcall(function()
+				local loc = S.UserInputService:GetMouseLocation()
+				local inset = game:GetService("GuiService"):GetGuiInset()
+				local objs = S.PlayerGui:GetGuiObjectsAtPosition(loc.X - inset.X, loc.Y - inset.Y)
+				table.insert(lines, ("Screen position: (%d, %d)"):format(math.floor(loc.X), math.floor(loc.Y)))
+				local names = {}
+				for _, gui in ipairs(objs) do
+					if not S.isOwnGui(gui) and #names < 8 then
+						table.insert(names, S.pathOf(gui) .. " [" .. gui.ClassName .. "]")
+					end
+				end
+				table.insert(lines, "GUI under mouse: " .. (#names > 0 and table.concat(names, "; ") or "none"))
+			end)
+			if #lines == 0 then
+				return "ERROR: couldn't read the mouse."
+			end
+			return table.concat(lines, "\n")
+		end
+	)
+registerTool(
+		"get_nearby",
+		"List what is physically near your character (parts, grouped by their model, and other players), sorted by distance. Optional name filter.",
+		{
+			type = "object",
+			properties = {
+				radius = { type = "number", description = "Search radius in studs (1-500, default 50)" },
+				query = S.strParam("Only things whose name contains this text (optional)"),
+				max_results = { type = "integer", description = "Max entries (1-80, default 25)" },
+			},
+		},
+		function(args)
+			local root = S.getRoot()
+			if not root then
+				return "ERROR: you have no character."
+			end
+			local radius = math.clamp(tonumber(args.radius) or 50, 1, 500)
+			local query = S.trim(args.query or ""):lower()
+			local maxResults = math.clamp(math.floor(tonumber(args.max_results) or 25), 1, 80)
+			local params = OverlapParams.new()
+			params.FilterType = Enum.RaycastFilterType.Exclude
+			params.FilterDescendantsInstances = { S.LocalPlayer.Character }
+			params.MaxParts = 3000
+			local okParts, parts = pcall(function()
+				return workspace:GetPartBoundsInRadius(root.Position, radius, params)
+			end)
+			if not okParts then
+				return "ERROR: " .. S.shortErr(parts)
+			end
+			local seen, found = {}, {}
+			for _, part in ipairs(parts) do
+				local thing = part:FindFirstAncestorOfClass("Model") or part
+				if not seen[thing] then
+					seen[thing] = true
+					if query == "" or thing.Name:lower():find(query, 1, true) then
+						local pos = positionOf(thing) or part.Position
+						table.insert(found, { inst = thing, dist = (pos - root.Position).Magnitude })
+					end
+				end
+			end
+			if #found == 0 then
+				return ("Nothing%s within %s studs."):format(
+					query ~= "" and (" matching '" .. query .. "'") or "",
+					S.fmtNum(radius)
+				)
+			end
+			table.sort(found, function(a, b)
+				return a.dist < b.dist
+			end)
+			local lines = {}
+			for i = 1, math.min(#found, maxResults) do
+				local item = found[i]
+				local tag = ""
+				if item.inst:IsA("Model") then
+					local plr = S.Players:GetPlayerFromCharacter(item.inst)
+					if plr then
+						tag = "  [PLAYER @" .. plr.Name .. "]"
+					end
+				end
+				table.insert(lines, ("%s studs  %s [%s]%s"):format(
+					S.fmtNum(S.round(item.dist, 1)),
+					S.pathOf(item.inst),
+					item.inst.ClassName,
+					tag
+				))
+			end
+			return ("%d thing(s) within %s studs%s:\n%s"):format(
+				#found,
+				S.fmtNum(radius),
+				(#found > maxResults) and (" (closest " .. maxResults .. " shown)") or "",
+				table.concat(lines, "\n")
+			)
+		end
+	)
+registerTool(
+		"measure_distance",
+		"Distance between two things (instance paths, player names, 'me', or 'x, y, z'): total, horizontal and height difference.",
+		{
+			type = "object",
+			properties = {
+				from = S.strParam("Start (default: 'me')"),
+				to = S.strParam("End: instance path, player name, or 'x, y, z'"),
+			},
+			required = { "to" },
+		},
+		function(args)
+			local fromText = S.trim(args.from or "")
+			if fromText == "" then
+				fromText = "me"
+			end
+			local a, aLabel = spotFromText(fromText)
+			if not a then
+				return "ERROR: from — " .. aLabel
+			end
+			local b, bLabel = spotFromText(args.to)
+			if not b then
+				return "ERROR: to — " .. bLabel
+			end
+			local d = b - a
+			return ("%s -> %s: %s studs (horizontal %s, height difference %s)."):format(
+				aLabel,
+				bLabel,
+				S.fmtNum(S.round(d.Magnitude, 1)),
+				S.fmtNum(S.round(Vector3.new(d.X, 0, d.Z).Magnitude, 1)),
+				S.fmtNum(S.round(d.Y, 1))
+			)
+		end
+	)
+registerTool(
+		"watch_property",
+		"Watch one property of an instance for a few seconds and log every change (e.g. a coin counter's Text, a door's Transparency). Note: physics-driven Position changes don't fire change events.",
+		{
+			type = "object",
+			properties = {
+				path = S.strParam("Target path"),
+				property = S.strParam("Property name, e.g. 'Text', 'Value', 'Health', 'Transparency'"),
+				seconds = { type = "number", description = "How long to watch (0.5-20, default 5)" },
+			},
+			required = { "path", "property" },
+		},
+		function(args)
+			local inst, err = S.findTarget(args)
+			if err then
+				return err
+			end
+			local prop = S.trim(args.property or "")
+			if prop == "" then
+				return "ERROR: missing 'property'."
+			end
+			local okRead, initial = pcall(function()
+				return inst[prop]
+			end)
+			if not okRead then
+				return "ERROR: can't read " .. prop .. ": " .. S.shortErr(initial)
+			end
+			local seconds = math.clamp(tonumber(args.seconds) or 5, 0.5, 20)
+			local log, t0 = {}, os.clock()
+			local okSig, conn = pcall(function()
+				return inst:GetPropertyChangedSignal(prop):Connect(function()
+					if #log < 40 then
+						local okV, v = pcall(function()
+							return inst[prop]
+						end)
+						table.insert(log, ("+%ss  %s"):format(
+							S.fmtNum(S.round(os.clock() - t0, 2)),
+							okV and S.fmtValue(v) or "?"
+						))
+					end
+				end)
+			end)
+			if not okSig then
+				return "ERROR: can't watch " .. prop .. ": " .. S.shortErr(conn)
+			end
+			task.wait(seconds)
+			conn:Disconnect()
+			local okFinal, final = pcall(function()
+				return inst[prop]
+			end)
+			return ("Watched %s.%s for %ss — start %s, end %s, %d change(s)%s"):format(
+				S.pathOf(inst),
+				prop,
+				S.fmtNum(seconds),
+				S.fmtValue(initial),
+				okFinal and S.fmtValue(final) or "?",
+				#log,
+				#log > 0 and (":\n" .. table.concat(log, "\n")) or "."
+			)
+		end
+	)
+
+registerTool(
+		"list_backpack",
+		"List the Tools in your Backpack and the one you're holding, with their tooltips.",
+		nil,
+		function()
+			local lines = {}
+			local function add(tool, where)
+				local tip = ""
+				pcall(function()
+					if tool.ToolTip ~= "" then
+						tip = " — " .. tool.ToolTip
+					end
+				end)
+				table.insert(lines, tool.Name .. where .. tip)
+			end
+			local char = S.LocalPlayer.Character
+			if char then
+				for _, t in ipairs(char:GetChildren()) do
+					if t:IsA("Tool") then
+						add(t, " [EQUIPPED]")
+					end
+				end
+			end
+			local backpack = S.LocalPlayer:FindFirstChildOfClass("Backpack")
+			if backpack then
+				for _, t in ipairs(backpack:GetChildren()) do
+					if t:IsA("Tool") then
+						add(t, "")
+					end
+				end
+			end
+			if #lines == 0 then
+				return "Your backpack is empty."
+			end
+			return ("Tools (%d):\n%s"):format(#lines, table.concat(lines, "\n"))
+		end
+	)
+registerTool(
+		"equip_tool",
+		"Equip a Tool from your Backpack by name (partial names work), or name='none' to unequip everything.",
+		{
+			type = "object",
+			properties = { name = S.strParam("Tool name, or 'none' to unequip") },
+			required = { "name" },
+		},
+		function(args)
+			local hum = getMyHumanoid()
+			if not hum then
+				return "ERROR: you have no Humanoid."
+			end
+			local name = S.trim(args.name or ""):lower()
+			if name == "" or name == "none" then
+				hum:UnequipTools()
+				return "Unequipped all tools."
+			end
+			local backpack = S.LocalPlayer:FindFirstChildOfClass("Backpack")
+			local match
+			for _, t in ipairs(backpack and backpack:GetChildren() or {}) do
+				if t:IsA("Tool") then
+					local n = t.Name:lower()
+					if n == name then
+						match = t
+						break
+					end
+					if not match and n:find(name, 1, true) then
+						match = t
+					end
+				end
+			end
+			if not match then
+				return "ERROR: no tool like '" .. tostring(args.name) .. "' in your backpack (already equipped? check list_backpack)."
+			end
+			local ok, err = pcall(function()
+				hum:EquipTool(match)
+			end)
+			if not ok then
+				return "ERROR: " .. S.shortErr(err)
+			end
+			return "Equipped " .. match.Name .. "."
+		end
+	)
+
+registerTool(
+		"list_gui_buttons",
+		"List the buttons currently visible on the user's screen (the game's own GUI), with their text and exact path — use before click_gui_button.",
+		{
+			type = "object",
+			properties = {
+				query = S.strParam("Only buttons whose name or text contains this (optional)"),
+				root_path = S.strParam("Limit to one ScreenGui / Frame path (default: all of PlayerGui)"),
+			},
+		},
+		function(args)
+			local root, err = guiRoot(args)
+			if not root then
+				return err
+			end
+			local query = S.trim(args.query or ""):lower()
+			local okList, list = pcall(function()
+				return root:GetDescendants()
+			end)
+			if not okList then
+				return "ERROR: " .. S.shortErr(list)
+			end
+			local lines = {}
+			for _, gui in ipairs(list) do
+				if gui:IsA("GuiButton") and not S.isOwnGui(gui) then
+					local okVis, vis = pcall(isOnScreen, gui)
+					if okVis and vis then
+						local text = ""
+						if gui:IsA("TextButton") then
+							pcall(function()
+								text = S.trim(gui.ContentText ~= "" and gui.ContentText or gui.Text)
+							end)
+						end
+						if query == "" or gui.Name:lower():find(query, 1, true) or text:lower():find(query, 1, true) then
+							table.insert(lines, ('%s  "%s"  [%s]'):format(
+								S.pathOf(gui),
+								S.clip(text ~= "" and text or gui.Name, 60),
+								gui.ClassName
+							))
+							if #lines >= 80 then
+								break
+							end
+						end
+					end
+				end
+			end
+			if #lines == 0 then
+				return "No visible buttons" .. (query ~= "" and (" matching '" .. query .. "'") or "") .. "."
+			end
+			return ("Visible buttons (%d):\n%s"):format(#lines, table.concat(lines, "\n"))
+		end
+	)
+registerTool(
+		"click_gui_button",
+		"Click one of the game's GUI buttons by path (fires its click handlers; falls back to a real virtual-mouse click on its center).",
+		{
+			type = "object",
+			properties = { path = S.strParam("Button path, e.g. 'PlayerGui/Menu/Main/PlayButton'") },
+			required = { "path" },
+		},
+		function(args)
+			local gui, err = S.findTarget(args)
+			if err then
+				return err
+			end
+			if not gui:IsA("GuiButton") then
+				return "ERROR: '" .. S.pathOf(gui) .. "' is a " .. gui.ClassName .. ", not a button."
+			end
+			if S.isOwnGui(gui) then
+				return "ERROR: that button belongs to this chat window."
+			end
+			local firesignalFn = (type(firesignal) == "function") and firesignal or nil
+			local fired = 0
+			for _, signalName in ipairs({ "MouseButton1Click", "Activated" }) do
+				local okSig, signal = pcall(function()
+					return gui[signalName]
+				end)
+				if okSig and signal then
+					if S.InputSim.getconnections then
+						local okList, conns = pcall(S.InputSim.getconnections, signal)
+						if okList and type(conns) == "table" then
+							for _, c in ipairs(conns) do
+								local okFire = pcall(function()
+									if type(c.Fire) == "function" then
+										c:Fire()
+									elseif type(c.Function) == "function" then
+										c.Function()
+									end
+								end)
+								if okFire then
+									fired += 1
+								end
+							end
+						end
+					elseif firesignalFn then
+						if pcall(firesignalFn, signal) then
+							fired += 1
+						end
+					end
+				end
+			end
+			if fired > 0 then
+				return ("Clicked '%s' (%d handler(s) fired)."):format(S.pathOf(gui), fired)
+			end
+			if S.InputSim.mousemoveabs and S.InputSim.mouse1click then
+				local inset = game:GetService("GuiService"):GetGuiInset()
+				local center = gui.AbsolutePosition + gui.AbsoluteSize / 2 + inset
+				S.InputSim.mousemoveabs(center.X, center.Y)
+				task.wait(0.05)
+				S.InputSim.mouse1click()
+				return ("Clicked '%s' with the virtual mouse at (%d, %d)."):format(
+					S.pathOf(gui),
+					math.floor(center.X),
+					math.floor(center.Y)
+				)
+			end
+			return "ERROR: this executor has no getconnections / firesignal / mouse functions — can't click GUI buttons."
+		end
+	)
+registerTool(
+		"read_screen_text",
+		"Read all the text currently visible in the game's GUI (labels, buttons, text boxes) — like a screen reader. Good for coin counts, quest text, menus and prompts.",
+		{
+			type = "object",
+			properties = {
+				root_path = S.strParam("Limit to one ScreenGui / Frame path (default: all of PlayerGui)"),
+				max_lines = { type = "integer", description = "Max lines (10-300, default 150)" },
+			},
+		},
+		function(args)
+			local root, err = guiRoot(args)
+			if not root then
+				return err
+			end
+			local maxLines = math.clamp(math.floor(tonumber(args.max_lines) or 150), 10, 300)
+			local okList, list = pcall(function()
+				return root:GetDescendants()
+			end)
+			if not okList then
+				return "ERROR: " .. S.shortErr(list)
+			end
+			local lines, seen = {}, {}
+			for _, gui in ipairs(list) do
+				if (gui:IsA("TextLabel") or gui:IsA("TextButton") or gui:IsA("TextBox")) and not S.isOwnGui(gui) then
+					local okVis, vis = pcall(isOnScreen, gui)
+					if okVis and vis then
+						local text = ""
+						pcall(function()
+							text = S.trim(gui.ContentText ~= "" and gui.ContentText or gui.Text)
+						end)
+						if text ~= "" and not seen[text] then
+							seen[text] = true
+							local flat = (text:gsub("%s+", " "))
+							table.insert(lines, ("[%s] %s"):format(gui.Name, S.clip(flat, 200)))
+							if #lines >= maxLines then
+								break
+							end
+						end
+					end
+				end
+			end
+			if #lines == 0 then
+				return "No visible text on screen."
+			end
+			return ("Visible text (%d):\n%s"):format(#lines, table.concat(lines, "\n"))
+		end
+	)
+registerTool(
+		"send_chat_message",
+		"Send a message in the game's public chat as the user. Only when the user asked you to say something.",
+		{
+			type = "object",
+			properties = { text = S.strParam("Message text (max 200 characters)") },
+			required = { "text" },
+		},
+		function(args)
+			local text = S.trim(args.text or "")
+			if text == "" then
+				return "ERROR: empty message."
+			end
+			if #text > 200 then
+				return "ERROR: chat messages are limited to 200 characters."
+			end
+			local okNew = pcall(function()
+				local TextChatService = game:GetService("TextChatService")
+				if TextChatService.ChatVersion ~= Enum.ChatVersion.TextChatService then
+					error("legacy chat")
+				end
+				local channels = TextChatService:FindFirstChild("TextChannels")
+				local general = channels and channels:FindFirstChild("RBXGeneral")
+				if not general then
+					error("no RBXGeneral channel")
+				end
+				general:SendAsync(text)
+			end)
+			if okNew then
+				return "Sent to chat: " .. text
+			end
+			local okOld = pcall(function()
+				local events = game:GetService("ReplicatedStorage"):FindFirstChild("DefaultChatSystemChatEvents")
+				events.SayMessageRequest:FireServer(text, "All")
+			end)
+			if okOld then
+				return "Sent to chat (legacy chat): " .. text
+			end
+			return "ERROR: couldn't find a chat channel to send to in this game."
+		end
+	)
+
+registerTool(
+		"play_sound",
+		"Play a Roblox audio asset for the user (only they hear it), or action='stop' to stop sounds this tool started.",
+		{
+			type = "object",
+			properties = {
+				action = S.strParam("play (default) | stop"),
+				sound_id = S.strParam("Numeric asset id or 'rbxassetid://...'"),
+				volume = { type = "number", description = "0-3 (default 0.6)" },
+				speed = { type = "number", description = "PlaybackSpeed 0.1-4 (default 1)" },
+				looped = { type = "boolean", description = "Loop until stopped" },
+			},
+		},
+		function(args)
+			local SoundService = game:GetService("SoundService")
+			local action = S.trim(tostring(args.action or "play")):lower()
+			if action == "stop" then
+				local n = 0
+				for _, s in ipairs(SoundService:GetChildren()) do
+					if s:IsA("Sound") and s.Name == "AIChatBot_Sound" then
+						s:Destroy()
+						n += 1
+					end
+				end
+				return ("Stopped %d sound(s)."):format(n)
+			end
+			local id = tostring(args.sound_id or ""):match("%d+")
+			if not id then
+				return "ERROR: give a numeric sound_id (the audio's asset id)."
+			end
+			local sound = Instance.new("Sound")
+			sound.Name = "AIChatBot_Sound"
+			sound.SoundId = "rbxassetid://" .. id
+			sound.Volume = math.clamp(tonumber(args.volume) or 0.6, 0, 3)
+			sound.PlaybackSpeed = math.clamp(tonumber(args.speed) or 1, 0.1, 4)
+			sound.Looped = args.looped == true or args.looped == "true"
+			sound.Parent = SoundService
+			sound:Play()
+			local t0 = os.clock()
+			while not sound.IsLoaded and os.clock() - t0 < 4 do
+				task.wait(0.1)
+			end
+			if not sound.IsLoaded then
+				sound:Destroy()
+				return "ERROR: sound " .. id .. " didn't load (wrong id, private, or not an audio asset)."
+			end
+			if not sound.Looped then
+				task.delay(sound.TimeLength / sound.PlaybackSpeed + 1, function()
+					if sound.Parent then
+						sound:Destroy()
+					end
+				end)
+			end
+			return ("Playing sound %s (%ss%s). Use action='stop' to stop it."):format(
+				id,
+				S.fmtNum(S.round(sound.TimeLength, 1)),
+				sound.Looped and ", looped" or ""
+			)
+		end
+	)
+registerTool(
+		"get_performance",
+		"Measure the user's FPS, ping, physics FPS, memory use, instance count, session time and player count.",
+		nil,
+		function()
+			local RunService = game:GetService("RunService")
+			local frames, t0 = 0, os.clock()
+			local conn = RunService.RenderStepped:Connect(function()
+				frames += 1
+			end)
+			task.wait(0.5)
+			conn:Disconnect()
+			local lines = { "FPS ~" .. S.fmtNum(S.round(frames / (os.clock() - t0), 0)) }
+			pcall(function()
+				table.insert(lines, "Ping " .. S.fmtNum(S.round(S.LocalPlayer:GetNetworkPing() * 1000, 0)) .. " ms")
+			end)
+			pcall(function()
+				table.insert(lines, "Physics FPS " .. S.fmtNum(S.round(workspace:GetRealPhysicsFPS(), 0)))
+			end)
+			pcall(function()
+				local Stats = game:GetService("Stats")
+				table.insert(lines, "Memory " .. S.fmtNum(S.round(Stats:GetTotalMemoryUsageMb(), 0)) .. " MB")
+				table.insert(lines, "Instances " .. S.fmtNum(Stats.InstanceCount))
+			end)
+			pcall(function()
+				table.insert(lines, "Session time " .. S.fmtNum(S.round(workspace.DistributedGameTime / 60, 1)) .. " min")
+			end)
+			pcall(function()
+				table.insert(lines, ("Players %d/%d"):format(#S.Players:GetPlayers(), S.Players.MaxPlayers))
+			end)
+			return table.concat(lines, "\n")
+		end
+	)
+registerTool(
+		"set_clipboard",
+		"Copy text to the user's clipboard (executor setclipboard) — e.g. a script, a link or coordinates they asked for.",
+		{
+			type = "object",
+			properties = { text = S.strParam("Text to copy") },
+			required = { "text" },
+		},
+		function(args)
+			local fn = (type(setclipboard) == "function" and setclipboard)
+				or (type(toclipboard) == "function" and toclipboard)
+				or nil
+			if not fn then
+				return "ERROR: this executor has no setclipboard."
+			end
+			local text = tostring(args.text or "")
+			if text == "" then
+				return "ERROR: empty text."
+			end
+			local ok, err = pcall(fn, text)
+			if not ok then
+				return "ERROR: " .. S.shortErr(err)
+			end
+			return ("Copied %d characters to the clipboard."):format(#text)
+		end
+	)
+registerTool(
+		"wait_seconds",
+		"Pause for a moment (0.1-15 s) between steps — e.g. waiting for a menu to open, an animation to finish or a value to update.",
+		{
+			type = "object",
+			properties = {
+				seconds = { type = "number", description = "0.1-15" },
+				reason = S.strParam("Why you're waiting (optional, shown in the result)"),
+			},
+			required = { "seconds" },
+		},
+		function(args)
+			local seconds = math.clamp(tonumber(args.seconds) or 1, 0.1, 15)
+			task.wait(seconds)
+			local reason = S.trim(args.reason or "")
+			return ("Waited %ss%s."):format(S.fmtNum(seconds), reason ~= "" and (" (" .. reason .. ")") or "")
+		end
+	)
+registerTool(
+		"get_datetime",
+		"The user's current local date and time, UTC time and Unix timestamp.",
+		nil,
+		function()
+			return ("Local: %s\nUTC: %s\nUnix: %d"):format(
+				os.date("%A, %B %d %Y  %H:%M:%S"),
+				os.date("!%Y-%m-%d %H:%M:%S"),
+				os.time()
+			)
+		end
+	)
+
+if S.AI and S.AI.PERM_TOOLS then
+	for _, toolName in ipairs({
+		"set_humanoid",
+		"teleport_to",
+		"walk_to",
+		"click_gui_button",
+		"send_chat_message",
+		"play_sound",
+		"set_clipboard",
+	}) do
+		S.AI.PERM_TOOLS[toolName] = true
+	end
+end
+
+	if Config.EnableAskUser then
+		registerTool(
+			"ask_user",
+			"Ask the user ONE focused clarifying question and wait for the answer. Only when the request is ambiguous: the target, scope or desired output is missing, instructions conflict, or several readings are valid and a wrong guess would waste work. Never for trivial or inferable details.",
+			{
+				type = "object",
+				properties = {
+					question = S.strParam("One short, specific question"),
+					options = {
+						type = "array",
+						items = { type = "string" },
+						description = "2-4 concrete answers to pick from (the user can always type their own)",
+					},
+				},
+				required = { "question" },
+			},
+			function(args)
+				local question = S.trim(args.question or "")
+				if question == "" then
+					return "ERROR: 'question' is required."
+				end
+				if not S.AI.askUser then
+					return "ERROR: the chat window is not ready yet."
+        end
+				local raw = (type(args.options) == "string") and S.jsonDecode(args.options) or args.options
+				local options = {}
+				for _, option in ipairs(type(raw) == "table" and raw or {}) do
+					local label = S.trim(tostring(option))
+					if label ~= "" and #options < 4 then
+						table.insert(options, label)
+					end
+				end
+				local answer = S.AI.askUser(question, options)
+				if not answer then
+					return "ERROR: the user dismissed the question. Stop here and wait for their next message."
+				end
+				return "The user answered: " .. answer
+			end
+		)
+	end
+	if Config.EnableExecuteCode then
+		S.AI.PERM_TOOLS.execute_code = true
+		local function sandboxEnv(captured)
+			local function capture(...)
+				if #captured < 60 then
+					local pieces = table.pack(...)
+					for i = 1, pieces.n do
+						pieces[i] = tostring(pieces[i])
+					end
+					table.insert(captured, table.concat(pieces, " "))
+				end
+			end
+			return {
+				print = capture,
+				warn = capture,
+				assert = assert,
+				error = error,
+				ipairs = ipairs,
+				next = next,
+				pairs = pairs,
+				pcall = pcall,
+				select = select,
+				setmetatable = setmetatable,
+				tonumber = tonumber,
+				tostring = tostring,
+				type = type,
+				unpack = unpack,
+				math = table.clone(math),
+				string = table.clone(string),
+				table = table.clone(table),
+				utf8 = table.clone(utf8),
+				bit32 = table.clone(bit32),
+				os = { clock = os.clock, date = os.date, difftime = os.difftime, time = os.time },
+			}
+		end
+		registerTool(
+			"execute_code",
+			"Run a small, pure Luau snippet in an isolated sandbox (math / string / table / os.time only — no game, file, network or executor access) and get its return values and print output. For anything that touches the game use run_lua.",
+			{
+				type = "object",
+				properties = {
+					snippet = S.strParam("Luau source, at most 8000 characters"),
+					lang = S.strParam("'luau' or 'lua' — the only languages this runtime can sandbox"),
+				},
+				required = { "snippet" },
+			},
+			function(args)
+				local snippet = args.snippet
+				local lang = S.trim(args.lang or "luau"):lower()
+				if lang ~= "lua" and lang ~= "luau" then
+					return ("ERROR: cannot run '%s' — this runtime only sandboxes lua / luau."):format(lang)
+				end
+				if type(snippet) ~= "string" or not snippet:match("%S") then
+					return "ERROR: empty snippet."
+				end
+				if #snippet > 8000 then
+					return "ERROR: the snippet is longer than 8000 characters."
+				end
+				if snippet:find("[%z\1-\8\11\12\14-\31]") then
+					return "ERROR: the snippet contains control characters (binary or bytecode input is refused)."
+				end
+				if not S.Executor.loadstring or type(setfenv) ~= "function" then
+					return "ERROR: this executor has no loadstring / setfenv, so the snippet cannot be sandboxed and was not run."
+				end
+				local chunk, syntaxErr = S.Executor.loadstring(snippet, "=sandbox")
+				if not chunk then
+					return "ERROR: syntax — " .. tostring(syntaxErr)
+				end
+				local captured = {}
+				setfenv(chunk, sandboxEnv(captured))
+				return S.runChunk(chunk, captured)
+			end
+		)
+	end
+
+return { version = "2.5", tools = TOOLS }
