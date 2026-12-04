@@ -1,6 +1,6 @@
 local AI_Links = {
-	Themes = "https://pastebin.com/raw/REPLACE_ME_THEMES",
-	AI_Tools = "https://pastebin.com/raw/REPLACE_ME_TOOLS",
+	Themes = "https://raw.githubusercontent.com/MKdoyu34/Scripts/refs/heads/main/AI%20Agent%20Links/Themes",
+	AI_Tools = "https://raw.githubusercontent.com/MKdoyu34/Scripts/refs/heads/main/AI%20Agent%20Links/Tools",
 	IconSources = {
 		"https://cdn.jsdelivr.net/gh/Orvez83/IconFinder@main/Icons/Lucide.lua",
 		"https://raw.githubusercontent.com/Orvez83/IconFinder/refs/heads/main/Icons/Lucide.lua",
