@@ -1,0 +1,558 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local LocalPlayer = Players.LocalPlayer
+
+local function getChar()
+    return LocalPlayer.Character
+end
+local function getHum()
+    local c = getChar()
+    return c and c:FindFirstChildOfClass("Humanoid")
+end
+local function getRoot()
+    local c = getChar()
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+
+local farmCrates = false
+local farmBerries = false
+local farmThread = nil
+local lastKind = nil
+local farmIndex = { crate = 1, berry = 1 }
+
+local ROOT_OFFSET = Vector3.new(0, 3, 0)
+local TWEEN_TIME = 1
+
+local activeTween = nil
+local lockedRotation = nil
+local noclipConn = nil
+
+local safeMode = false
+local SAFE_PAD = 25
+
+local function collectSafeBoxes()
+    local boxes = {}
+    local scps = workspace:FindFirstChild("scps")
+    if not scps then return boxes end
+    for _, m in ipairs(scps:GetChildren()) do
+        if m:IsA("Model") and not string.find(string.lower(m.Name), "horse") then
+            local ok, cf, size = pcall(function()
+                local c, s = m:GetBoundingBox()
+                return c, s
+            end)
+            if ok and cf and size then
+                local half = size * 0.5 + Vector3.new(SAFE_PAD, SAFE_PAD, SAFE_PAD)
+                table.insert(boxes, { center = cf.Position, half = half })
+            end
+        end
+    end
+    return boxes
+end
+
+local function pointInBox(pos, box)
+    local d = pos - box.center
+    return math.abs(d.X) <= box.half.X
+        and math.abs(d.Y) <= box.half.Y
+        and math.abs(d.Z) <= box.half.Z
+end
+
+local function getAvoidWaypoint(fromPos, toPos)
+    if not safeMode then return nil end
+    local boxes = collectSafeBoxes()
+    local dir = toPos - fromPos
+    local dist = dir.Magnitude
+    if dist < 1 then return nil end
+    dir = dir / dist
+
+    for _, box in ipairs(boxes) do
+        for t = 0, 1, 0.05 do
+            local p = fromPos:Lerp(toPos, t)
+            if pointInBox(p, box) then
+                local flat = Vector3.new(dir.X, 0, dir.Z)
+                flat = (flat.Magnitude < 0.05) and Vector3.new(1, 0, 0) or flat.Unit
+                local perp = Vector3.new(-flat.Z, 0, flat.X)
+                if perp:Dot(box.center - fromPos) > 0 then perp = -perp end
+                local push = box.half.X * math.abs(flat.X) + box.half.Z * math.abs(flat.Z) + 10
+                local side = box.center + perp * push
+                return Vector3.new(side.X, toPos.Y, side.Z)
+            end
+        end
+    end
+    return nil
+end
+
+local function startNoclip()
+    if noclipConn then return end
+    noclipConn = RunService.Stepped:Connect(function()
+        local c = getChar()
+        if not c then return end
+        for _, p in ipairs(c:GetDescendants()) do
+            if p:IsA("BasePart") then
+                p.CanCollide = false
+            end
+        end
+    end)
+end
+
+local function stopNoclip()
+    if noclipConn then
+        noclipConn:Disconnect()
+        noclipConn = nil
+    end
+    local c = getChar()
+    local root = getRoot()
+    if c then
+        for _, p in ipairs(c:GetDescendants()) do
+            if p:IsA("BasePart") and p ~= root then
+                p.CanCollide = true
+            end
+        end
+    end
+end
+
+local function cancelTween()
+    if activeTween then
+        pcall(function() activeTween:Cancel() end)
+        activeTween = nil
+    end
+end
+
+local function zeroVelocity(root)
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+end
+
+local function tweenRootTo(goalPos)
+    local root = getRoot()
+    local hum = getHum()
+    if not root or not hum or hum.Health <= 0 then return false end
+
+    cancelTween()
+
+    if not lockedRotation then
+        lockedRotation = root.CFrame.Rotation
+    end
+    hum.AutoRotate = false
+
+    local goalCF = CFrame.new(goalPos) * lockedRotation
+    local tween = TweenService:Create(
+        root,
+        TweenInfo.new(TWEEN_TIME, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
+        { CFrame = goalCF }
+    )
+    activeTween = tween
+    tween:Play()
+
+    local t0 = os.clock()
+    while activeTween == tween
+        and tween.PlaybackState == Enum.PlaybackState.Playing
+        and os.clock() - t0 < TWEEN_TIME + 1 do
+        if not root.Parent or hum.Health <= 0 then break end
+        zeroVelocity(root)
+        root.CFrame = CFrame.new(root.Position) * lockedRotation
+        task.wait()
+    end
+
+    cancelTween()
+    if root.Parent then
+        zeroVelocity(root)
+        root.CFrame = goalCF
+    end
+    return root.Parent ~= nil and (root.Position - goalPos).Magnitude < 5
+end
+
+local function travelTo(goalPos)
+    local root = getRoot()
+    if not root then return false end
+    local wp = getAvoidWaypoint(root.Position, goalPos)
+    if wp then
+        tweenRootTo(wp)
+    end
+    return tweenRootTo(goalPos)
+end
+
+local function firePrompt(prompt)
+    if type(fireproximityprompt) == "function" then
+        pcall(fireproximityprompt, prompt)
+    else
+        pcall(function()
+            prompt:InputHoldBegin()
+            task.wait((prompt.HoldDuration or 0) + 0.15)
+            prompt:InputHoldEnd()
+        end)
+    end
+end
+
+local function collectFarmTargets(kind)
+    local out = {}
+    if kind == "crate" then
+        local folder = workspace:FindFirstChild("crates")
+        if folder then
+            for _, m in ipairs(folder:GetChildren()) do
+                if m:IsA("Model") then
+                    local prompt = m:FindFirstChildWhichIsA("ProximityPrompt", true)
+                    if prompt and prompt.Enabled then
+                        table.insert(out, m)
+                    end
+                end
+            end
+        end
+    else
+        local folder = workspace:FindFirstChild("harvest")
+        if folder then
+            for _, m in ipairs(folder:GetChildren()) do
+                if m:IsA("Model") and string.lower(m.Name) == "berry" then
+                    local prompt = m:FindFirstChildWhichIsA("ProximityPrompt", true)
+                    if prompt and prompt.Enabled then
+                        table.insert(out, m)
+                    end
+                end
+            end
+        end
+    end
+    return out
+end
+
+local function doStep(kind, list, idx)
+    local model = list[idx]
+    if not model or not model.Parent then return false end
+
+    local hum = getHum()
+    local root = getRoot()
+    if not hum or hum.Health <= 0 or not root then return false end
+
+    local prompt = model:FindFirstChildWhichIsA("ProximityPrompt", true)
+    local promptPart = prompt and prompt.Parent
+    local targetPos = (promptPart and promptPart:IsA("BasePart") and promptPart.Position)
+        or model:GetPivot().Position
+
+    hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, false)
+    hum.Sit = true
+    startNoclip()
+
+    local arrived = travelTo(targetPos + ROOT_OFFSET)
+
+    task.wait(0.25)
+
+    if prompt then
+        firePrompt(prompt)
+    end
+
+    task.wait(0.25)
+
+    if arrived then
+        farmIndex[kind] = (idx >= #list) and 1 or (idx + 1)
+    end
+    return true
+end
+
+local function farmIdle()
+    local hum = getHum()
+    local root = getRoot()
+    cancelTween()
+    stopNoclip()
+    lockedRotation = nil
+    if hum then
+        hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+        hum.AutoRotate = true
+        hum.Sit = false
+    end
+    if root then
+        zeroVelocity(root)
+    end
+end
+
+local function farmTick()
+    if not farmCrates and not farmBerries then return false end
+
+    local kind
+    if farmCrates and farmBerries then
+        kind = (lastKind == "crate") and "berry" or "crate"
+    else
+        kind = farmCrates and "crate" or "berry"
+    end
+
+    local list = collectFarmTargets(kind)
+    if #list == 0 then
+        local other = (kind == "crate") and "berry" or "crate"
+        local otherEnabled = (other == "crate") and farmCrates or farmBerries
+        if otherEnabled then
+            list = collectFarmTargets(other)
+            if #list > 0 then
+                kind = other
+            end
+        end
+    end
+
+    if #list == 0 then
+        farmIdle()
+        return false
+    end
+
+    local idx = math.clamp(farmIndex[kind] or 1, 1, #list)
+    lastKind = kind
+    return doStep(kind, list, idx)
+end
+
+local function startFarm()
+    if farmThread then return end
+    farmThread = task.spawn(function()
+        while farmCrates or farmBerries do
+            local ok = farmTick()
+            task.wait(ok and 0.05 or 0.3)
+        end
+        farmThread = nil
+        farmIdle()
+    end)
+end
+
+local function stopFarmKind(kind)
+    if kind == "crate" then
+        farmCrates = false
+        farmIndex.crate = 1
+    elseif kind == "berry" then
+        farmBerries = false
+        farmIndex.berry = 1
+    end
+end
+
+local function stopFarmAll()
+    farmCrates = false
+    farmBerries = false
+    cancelTween()
+    farmIdle()
+end
+
+local guiParent = LocalPlayer:FindFirstChild("PlayerGui") or game:GetService("CoreGui")
+local old = guiParent:FindFirstChild("AutofarmsPanel")
+if old then old:Destroy() end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "AutofarmsPanel"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = guiParent
+
+local main = Instance.new("Frame")
+main.Name = "Main"
+main.Size = UDim2.fromOffset(210, 170)
+main.Position = UDim2.new(0, 12, 0, 12)
+main.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
+main.BackgroundTransparency = 0.05
+main.BorderSizePixel = 0
+main.Active = true
+main.Parent = screenGui
+
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 8)
+mainCorner.Parent = main
+
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Color = Color3.fromRGB(70, 130, 220)
+mainStroke.Thickness = 1.5
+mainStroke.Transparency = 0.35
+mainStroke.Parent = main
+
+local titleBar = Instance.new("Frame")
+titleBar.Name = "TitleBar"
+titleBar.Size = UDim2.new(1, 0, 0, 32)
+titleBar.BackgroundColor3 = Color3.fromRGB(26, 26, 36)
+titleBar.BorderSizePixel = 0
+titleBar.Active = true
+titleBar.Parent = main
+
+local titleBarCorner = Instance.new("UICorner")
+titleBarCorner.CornerRadius = UDim.new(0, 8)
+titleBarCorner.Parent = titleBar
+
+local title = Instance.new("TextLabel")
+title.Name = "Title"
+title.Size = UDim2.new(1, -70, 1, 0)
+title.Position = UDim2.new(0, 10, 0, 0)
+title.BackgroundTransparency = 1
+title.Text = "Autofarms"
+title.TextColor3 = Color3.fromRGB(235, 235, 245)
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Font = Enum.Font.GothamBold
+title.TextSize = 15
+title.Parent = titleBar
+
+local expandBtn = Instance.new("TextButton")
+expandBtn.Name = "ExpandToggle"
+expandBtn.Size = UDim2.fromOffset(24, 24)
+expandBtn.Position = UDim2.new(1, -32, 0.5, -12)
+expandBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 55)
+expandBtn.Text = "-"
+expandBtn.TextColor3 = Color3.fromRGB(235, 235, 245)
+expandBtn.Font = Enum.Font.GothamBold
+expandBtn.TextSize = 16
+expandBtn.AutoButtonColor = true
+expandBtn.Parent = titleBar
+
+local expandCorner = Instance.new("UICorner")
+expandCorner.CornerRadius = UDim.new(0, 6)
+expandCorner.Parent = expandBtn
+
+local body = Instance.new("Frame")
+body.Name = "Body"
+body.Size = UDim2.new(1, -16, 1, -42)
+body.Position = UDim2.new(0, 8, 0, 36)
+body.BackgroundTransparency = 1
+body.Parent = main
+
+local bodyLayout = Instance.new("UIListLayout")
+bodyLayout.Padding = UDim.new(0, 6)
+bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
+bodyLayout.Parent = body
+
+local rows = {}
+local function makeToggleRow(order, label, callback)
+    local btn = Instance.new("TextButton")
+    btn.Name = label
+    btn.Size = UDim2.new(1, 0, 0, 28)
+    btn.BackgroundColor3 = Color3.fromRGB(30, 30, 42)
+    btn.Text = ""
+    btn.AutoButtonColor = true
+    btn.LayoutOrder = order
+    btn.Parent = body
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 6)
+    corner.Parent = btn
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Name = "Label"
+    lbl.Size = UDim2.new(1, -16, 1, 0)
+    lbl.Position = UDim2.new(0, 10, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = label .. ":  OFF"
+    lbl.TextColor3 = Color3.fromRGB(200, 200, 210)
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 13
+    lbl.Parent = btn
+
+    local dot = Instance.new("Frame")
+    dot.Name = "Dot"
+    dot.Size = UDim2.fromOffset(10, 10)
+    dot.Position = UDim2.new(1, -20, 0.5, -5)
+    dot.BackgroundColor3 = Color3.fromRGB(90, 90, 105)
+    dot.BorderSizePixel = 0
+    dot.Parent = btn
+
+    local dotCorner = Instance.new("UICorner")
+    dotCorner.CornerRadius = UDim.new(1, 0)
+    dotCorner.Parent = dot
+
+    local state = false
+    local function refresh()
+        lbl.Text = label .. ":  " .. (state and "ON" or "OFF")
+        lbl.TextColor3 = state and Color3.fromRGB(120, 220, 140) or Color3.fromRGB(200, 200, 210)
+        dot.BackgroundColor3 = state and Color3.fromRGB(80, 200, 110) or Color3.fromRGB(90, 90, 105)
+        btn.BackgroundColor3 = state and Color3.fromRGB(34, 46, 38) or Color3.fromRGB(30, 30, 42)
+    end
+
+    btn.MouseButton1Click:Connect(function()
+        state = not state
+        refresh()
+        callback(state)
+    end)
+
+    rows[label] = { setState = function(s)
+        state = s
+        refresh()
+    end }
+    refresh()
+    return btn
+end
+
+makeToggleRow(1, "Farm Crates", function(state)
+    farmCrates = state
+    if state then
+        startFarm()
+    else
+        stopFarmKind("crate")
+    end
+end)
+
+makeToggleRow(2, "Farm Berries", function(state)
+    farmBerries = state
+    if state then
+        startFarm()
+    else
+        stopFarmKind("berry")
+    end
+end)
+
+makeToggleRow(3, "Safe Mode", function(state)
+    safeMode = state
+end)
+
+local unloadBtn = Instance.new("TextButton")
+unloadBtn.Name = "Unload"
+unloadBtn.Size = UDim2.new(1, 0, 0, 26)
+unloadBtn.BackgroundColor3 = Color3.fromRGB(52, 28, 30)
+unloadBtn.Text = "Stop All + Unload"
+unloadBtn.TextColor3 = Color3.fromRGB(240, 160, 160)
+unloadBtn.Font = Enum.Font.GothamBold
+unloadBtn.TextSize = 12
+unloadBtn.LayoutOrder = 4
+unloadBtn.Parent = body
+
+local unloadCorner = Instance.new("UICorner")
+unloadCorner.CornerRadius = UDim.new(0, 6)
+unloadCorner.Parent = unloadBtn
+
+unloadBtn.MouseButton1Click:Connect(function()
+    stopFarmAll()
+    safeMode = false
+    screenGui:Destroy()
+end)
+
+local expanded = true
+local COLLAPSED_SIZE = UDim2.fromOffset(210, 32)
+local EXPANDED_SIZE = UDim2.fromOffset(210, 170)
+
+local function setExpanded(state)
+    expanded = state
+    expandBtn.Text = state and "-" or "+"
+    body.Visible = state
+    main.Size = state and EXPANDED_SIZE or COLLAPSED_SIZE
+end
+
+expandBtn.MouseButton1Click:Connect(function()
+    setExpanded(not expanded)
+end)
+
+setExpanded(true)
+
+local dragging = false
+local dragStart = nil
+local startPos = nil
+
+titleBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = main.Position
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - dragStart
+        main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end)
+
+print("[Autofarms] Panel loaded — toggles are independent per farm.")
