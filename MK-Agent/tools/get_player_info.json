@@ -1,0 +1,13 @@
+{
+  "name": "get_player_info",
+  "description": "Info for LocalPlayer or a matched username: name, team, health, position, backpack.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "username": {
+        "type": "string",
+        "description": "Username to match. Empty = LocalPlayer."
+      }
+    }
+  }
+}

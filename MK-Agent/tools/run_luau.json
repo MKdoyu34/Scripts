@@ -1,0 +1,16 @@
+{
+  "name": "run_luau",
+  "description": "Run sandboxed Luau code capturing print/warn logs and return value.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "code": {
+        "type": "string",
+        "description": "Luau code to run."
+      }
+    },
+    "required": [
+      "code"
+    ]
+  }
+}

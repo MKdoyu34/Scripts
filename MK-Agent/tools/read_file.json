@@ -1,0 +1,20 @@
+{
+  "name": "read_file",
+  "description": "Read file contents from workspace.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "max_chars": {
+        "type": "number",
+        "description": "Max chars, default 8000."
+      },
+      "path": {
+        "type": "string",
+        "description": "File path."
+      }
+    },
+    "required": [
+      "path"
+    ]
+  }
+}

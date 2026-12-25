@@ -1,0 +1,37 @@
+{
+  "name": "edit_file",
+  "description": "Overwrite, append, replace or rename a workspace file.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "File path."
+      },
+      "find": {
+        "type": "string",
+        "description": "Text to find for replace mode."
+      },
+      "replace": {
+        "type": "string",
+        "description": "Replacement text."
+      },
+      "mode": {
+        "type": "string",
+        "description": "overwrite, append, replace, rename."
+      },
+      "content": {
+        "type": "string",
+        "description": "New content or append text."
+      },
+      "new_path": {
+        "type": "string",
+        "description": "Destination for rename mode."
+      }
+    },
+    "required": [
+      "path",
+      "mode"
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "get_performance_stats",
+  "description": "FPS estimate, server ping and memory usage.",
+  "parameters": {
+    "type": "object",
+    "properties": {}
+  }
+}

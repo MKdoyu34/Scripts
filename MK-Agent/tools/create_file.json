@@ -1,0 +1,21 @@
+{
+  "name": "create_file",
+  "description": "Create parent folders and write content inside workspace.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "content": {
+        "type": "string",
+        "description": "File content."
+      },
+      "path": {
+        "type": "string",
+        "description": "File path inside workspace."
+      }
+    },
+    "required": [
+      "path",
+      "content"
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "web_search",
+  "description": "Search the web with DuckDuckGo. No API key needed.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "max_results": {
+        "type": "number",
+        "description": "Max results, default 5."
+      },
+      "query": {
+        "type": "string",
+        "description": "Search query."
+      }
+    },
+    "required": [
+      "query"
+    ]
+  }
+}

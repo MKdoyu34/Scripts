@@ -1,0 +1,13 @@
+{
+  "name": "list_dir",
+  "description": "List files and subfolders in workspace.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "Folder path. Empty = workspace root."
+      }
+    }
+  }
+}

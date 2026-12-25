@@ -1,0 +1,16 @@
+{
+  "name": "format_json",
+  "description": "Validate and normalize a JSON string.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "json": {
+        "type": "string",
+        "description": "JSON string to format."
+      }
+    },
+    "required": [
+      "json"
+    ]
+  }
+}

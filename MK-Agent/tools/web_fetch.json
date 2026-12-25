@@ -1,0 +1,20 @@
+{
+  "name": "web_fetch",
+  "description": "Fetch a URL with HTTP GET and return truncated text.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "max_chars": {
+        "type": "number",
+        "description": "Max chars to return, default 8000."
+      },
+      "url": {
+        "type": "string",
+        "description": "Full URL to fetch."
+      }
+    },
+    "required": [
+      "url"
+    ]
+  }
+}

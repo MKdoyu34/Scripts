@@ -1,0 +1,16 @@
+{
+  "name": "math_eval",
+  "description": "Evaluate a safe math expression.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "expression": {
+        "type": "string",
+        "description": "Math expression, e.g. sqrt(16)+sin(pi/2)."
+      }
+    },
+    "required": [
+      "expression"
+    ]
+  }
+}

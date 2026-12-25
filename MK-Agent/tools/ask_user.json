@@ -1,0 +1,21 @@
+{
+  "name": "ask_user",
+  "description": "Ask the user a question with 2 to 5 clickable options plus a custom answer box. Pauses the agent loop until answered.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "options": {
+        "type": "array",
+        "description": "2 to 5 short option strings."
+      },
+      "question": {
+        "type": "string",
+        "description": "The question to ask the user."
+      }
+    },
+    "required": [
+      "question",
+      "options"
+    ]
+  }
+}
