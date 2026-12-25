@@ -1,0 +1,20 @@
+{
+  "name": "roblox_docs_search",
+  "description": "Search Roblox Creator Docs and Luau docs for Luau, Instances and Engine APIs.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "max_results": {
+        "type": "number",
+        "description": "Max results, default 5."
+      },
+      "query": {
+        "type": "string",
+        "description": "Docs search query."
+      }
+    },
+    "required": [
+      "query"
+    ]
+  }
+}

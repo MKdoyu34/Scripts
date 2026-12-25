@@ -1,0 +1,25 @@
+{
+  "name": "search_game_instances",
+  "description": "Scan a root path filtering by class and/or name query.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "root": {
+        "type": "string",
+        "description": "Root path, e.g. Workspace, ReplicatedStorage. Empty = game."
+      },
+      "name_query": {
+        "type": "string",
+        "description": "Case-insensitive substring of Name."
+      },
+      "class_name": {
+        "type": "string",
+        "description": "Class to match, e.g. Part, Model, RemoteEvent."
+      },
+      "limit": {
+        "type": "number",
+        "description": "Max results, default 50."
+      }
+    }
+  }
+}

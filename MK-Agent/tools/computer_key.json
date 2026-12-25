@@ -1,0 +1,29 @@
+{
+  "name": "computer_key",
+  "description": "Send keyboard events via VirtualInputManager with hold_seconds. Optionally move and click a field at x/y before typing.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "hold_seconds": {
+        "type": "number",
+        "description": "Hold duration, default 0.1."
+      },
+      "x": {
+        "type": "number",
+        "description": "Optional field X; the AI cursor clicks here first."
+      },
+      "key": {
+        "type": "string",
+        "description": "Key name, e.g. A, Enter, Space, LeftShift."
+      },
+      "text": {
+        "type": "string",
+        "description": "Text to type. If set, types the string."
+      },
+      "y": {
+        "type": "number",
+        "description": "Optional field Y; the AI cursor clicks here first."
+      }
+    }
+  }
+}

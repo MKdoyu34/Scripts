@@ -1,0 +1,16 @@
+{
+  "name": "delete_folder",
+  "description": "Delete a folder in workspace.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "Folder path."
+      }
+    },
+    "required": [
+      "path"
+    ]
+  }
+}

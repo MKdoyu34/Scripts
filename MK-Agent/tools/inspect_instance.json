@@ -1,0 +1,16 @@
+{
+  "name": "inspect_instance",
+  "description": "Full name, class, key properties, attributes and up to 40 children for a dot path.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "Dot path, e.g. Workspace.Part1"
+      }
+    },
+    "required": [
+      "path"
+    ]
+  }
+}

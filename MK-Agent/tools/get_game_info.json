@@ -1,0 +1,8 @@
+{
+  "name": "get_game_info",
+  "description": "Snapshot of PlaceId, GameId, JobId, player count, gravity, time of day, executor and API flags.",
+  "parameters": {
+    "type": "object",
+    "properties": {}
+  }
+}

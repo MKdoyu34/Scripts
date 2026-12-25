@@ -1,0 +1,21 @@
+{
+  "name": "edit_folder",
+  "description": "Recursively copy folder contents to new_path and remove old folder.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "new_path": {
+        "type": "string",
+        "description": "Destination folder."
+      },
+      "path": {
+        "type": "string",
+        "description": "Source folder."
+      }
+    },
+    "required": [
+      "path",
+      "new_path"
+    ]
+  }
+}

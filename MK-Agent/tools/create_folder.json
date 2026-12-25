@@ -1,0 +1,16 @@
+{
+  "name": "create_folder",
+  "description": "Create a folder in workspace.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "Folder path."
+      }
+    },
+    "required": [
+      "path"
+    ]
+  }
+}

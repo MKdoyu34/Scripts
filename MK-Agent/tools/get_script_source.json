@@ -1,0 +1,20 @@
+{
+  "name": "get_script_source",
+  "description": "Read LuaSourceContainer source via decompile with max_chars limit.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "max_chars": {
+        "type": "number",
+        "description": "Max chars, default 8000."
+      },
+      "path": {
+        "type": "string",
+        "description": "Dot path to the script."
+      }
+    },
+    "required": [
+      "path"
+    ]
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "name": "computer_mouse",
+  "description": "Move the visible AI cursor and click. Actions: move, move_relative, click, double_click, right_click, drag, scroll, hide.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "y": {
+        "type": "number",
+        "description": "Absolute Y or drag start Y."
+      },
+      "x": {
+        "type": "number",
+        "description": "Absolute X or drag start X."
+      },
+      "action": {
+        "type": "string",
+        "description": "move, move_relative, click, double_click, right_click, drag, scroll, hide."
+      },
+      "scroll": {
+        "type": "number",
+        "description": "Scroll amount."
+      },
+      "x2": {
+        "type": "number",
+        "description": "Drag end X."
+      },
+      "y2": {
+        "type": "number",
+        "description": "Drag end Y."
+      },
+      "dy": {
+        "type": "number",
+        "description": "Relative Y for move_relative/drag."
+      },
+      "dx": {
+        "type": "number",
+        "description": "Relative X for move_relative/drag."
+      }
+    },
+    "required": [
+      "action"
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "chat_compaction",
+  "description": "Compact older chat history into a concise summary to prevent context overflow. Call this when history is long.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "reason": {
+        "type": "string",
+        "description": "Why compaction is needed."
+      }
+    }
+  }
+}
