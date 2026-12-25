@@ -10,13 +10,13 @@ local BASE_URL = "" -- e.g. "https://raw.githubusercontent.com/<user>/<repo>/mai
 
 -- Optional per-module overrides. An empty entry uses BASE_URL .. "<module>.lua".
 local MODULE_URLS = {
-	themes = "",
-	cleanup = "",
-	icons = "",
-	notifications = "",
-	tools = "",
-	providers = "",
-	ui = "",
+	themes = "https://raw.githubusercontent.com/MKdoyu34/Scripts/main/AI%20Agent%20V2/themes.lua",
+	cleanup = "https://raw.githubusercontent.com/MKdoyu34/Scripts/main/AI%20Agent%20V2/cleanup.lua",
+	icons = "https://raw.githubusercontent.com/MKdoyu34/Scripts/main/AI%20Agent%20V2/icons.lua",
+	notifications = "https://raw.githubusercontent.com/MKdoyu34/Scripts/main/AI%20Agent%20V2/notifications.lua",
+	tools = "https://raw.githubusercontent.com/MKdoyu34/Scripts/main/AI%20Agent%20V2/tools.lua",
+	providers = "https://raw.githubusercontent.com/MKdoyu34/Scripts/main/AI%20Agent%20V2/providers.lua",
+	ui = "https://raw.githubusercontent.com/MKdoyu34/Scripts/main/AI%20Agent%20V2/ui.lua",
 }
 
 local USE_LOCAL_IF_AVAILABLE = true
